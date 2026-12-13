@@ -22,8 +22,10 @@ import pytest
 from exabgp.environment import getenv
 from exabgp.logger import log
 from exabgp.reactor.api.processes import Processes
+from exabgp.reactor.api.response import Response
 from exabgp.reactor.interrupt import Signal
 from exabgp.reactor.loop import Reactor
+from exabgp.version import text_v4
 from tests import negotiation
 
 log.init(getenv())
@@ -227,10 +229,9 @@ def test_a_reactor_with_a_stalled_helper_leaves_the_cpu_alone() -> None:
         reactor.processes._async_mode = True
         proc = MagicMock()
         proc.stdin.fileno.return_value = 7
+        proc.stdout = None
         reactor.processes._process['stalled'] = proc
-        encoder = MagicMock()
-        encoder.shutdown.return_value = None
-        reactor.processes._encoder['stalled'] = encoder
+        reactor.processes._encoder['stalled'] = Response.V4.Text(text_v4)
         reactor.processes.write('stalled', 'neighbor 192.0.2.1 up')
         with (
             patch('exabgp.reactor.api.processes.log', MagicMock()),
