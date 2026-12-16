@@ -875,3 +875,19 @@ To resume:
 
 The shared-RIB duplicate-send question, module-docstring help parity, and upstream mypyc
 GC/ABC introspection limitations were not silently folded into this integration.
+
+### 2026-12-16: the `unit-compiled` job of wheels.yml red on main
+
+**Error:** run 49817648348 (59140c525), 8 failed, 17111 passed. The wheels of the three
+platforms built and passed. None of the 8 is a fault of `src/`: each is a test doing what a
+compiled module does not allow.
+
+- 7 in `tests/unit/test_exabgpcli.py`, new with 59140c525: `exabgpcli.main`, `named_pipe` and
+  `cmdline_pipe` were patched on compiled modules, which call each other directly, so the
+  patch was never seen and the real command looked for a daemon.
+  **Status:** ✅ the tests run `negotiation.interpreted()` copies of the modules they patch.
+  Compiled locally (macOS, 3.12), the 7 failed before and pass after: the whole unit suite is
+  17121 passed, 1 failed, the one below.
+- 1 in `tests/unit/test_reactor_idle.py`, red on main since 2d6190a2f (2026-11-27): the mocked
+  encoder of the stalled helper returns None from `shutdown()`, where a str is declared.
+  **Status:** 🔄 fixed by bbd835e of pull request #1451 (wonderg), not merged.

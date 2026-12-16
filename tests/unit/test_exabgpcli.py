@@ -23,10 +23,11 @@ from unittest.mock import patch
 
 import pytest
 
-from exabgp.application import exabgpcli, shell
+from exabgp.application import exabgpcli, run, shell
 from exabgp.application import main as application
 from exabgp.configuration.cli_process import API_PREFIX, TEXT_PREFIX
 from exabgp.environment import getenv
+from tests import negotiation
 from tests.api_daemon import FIRST, HELPER, SECOND, Daemon, PipedHelper
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -37,6 +38,10 @@ COMMAND_READ_SIZE = 4096
 # the table 4.2 and 5.0 print, which Wanguard reads
 SUMMARY_5X = 'Peer            AS        up/down state       |     #sent     #recvd'
 ROW_5X = '10.0.0.5        65000     0:00:08 established           2          2'
+# What a test patches is patched on these, and these are what it runs: compiled, the modules
+# call each other directly and no patch is seen. Interpreted, they are the modules themselves.
+COMMAND = negotiation.interpreted(exabgpcli)
+TRANSPORT = negotiation.interpreted(run)
 
 
 # ================================================================ the name of the program
@@ -59,7 +64,7 @@ def test_main_hands_the_whole_command_line_over(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delenv('exabgp_api_cli_mode', raising=False)
     monkeypatch.setattr(sys, 'argv', ['/usr/bin/exabgpcli', 'show', 'neighbor', 'summary'])
     with patch.object(exabgpcli, 'main', side_effect=SystemExit(0)) as called, pytest.raises(SystemExit):
-        application.main()
+        negotiation.interpreted(application).main()
     called.assert_called_once_with(['show', 'neighbor', 'summary'])
 
 
@@ -209,8 +214,8 @@ def daemon_pipe(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
     serving.start()
     monkeypatch.delenv('exabgp_cli_transport', raising=False)
     with (
-        patch.object(exabgpcli, 'named_pipe', return_value=[f'{directory}/']),
-        patch('exabgp.application.run.named_pipe', return_value=[f'{directory}/']),
+        patch.object(COMMAND, 'named_pipe', return_value=[f'{directory}/']),
+        patch.object(TRANSPORT, 'named_pipe', return_value=[f'{directory}/']),
     ):
         yield received
     serving.join(ANSWER_TIMEOUT)
@@ -218,8 +223,9 @@ def daemon_pipe(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
 
 
 def _status(words: list[str]) -> object:
-    with pytest.raises(SystemExit) as exited:
-        exabgpcli.main(words)
+    # the copy of the command imported the compiled transport, not the copy of it
+    with patch.object(COMMAND, 'cmdline_pipe', TRANSPORT.cmdline_pipe), pytest.raises(SystemExit) as exited:
+        COMMAND.main(words)
     return exited.value.code
 
 
@@ -296,7 +302,7 @@ def test_the_unix_socket_is_used_when_there_is_no_pipe(
     monkeypatch.delenv('exabgp_cli_socket', raising=False)
     monkeypatch.delenv('exabgp_cli_transport', raising=False)
     try:
-        with patch.object(exabgpcli, 'named_pipe', return_value=['/run/', '/var/run/']):
+        with patch.object(COMMAND, 'named_pipe', return_value=['/run/', '/var/run/']):
             assert _status(['version']) == 0
     finally:
         serving.join(ANSWER_TIMEOUT)
@@ -308,12 +314,15 @@ def test_the_unix_socket_is_used_when_there_is_no_pipe(
 
 def test_no_daemon_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('exabgp_cli_transport', 'pipe')
-    with patch('exabgp.application.run.named_pipe', return_value=['/run/', '/var/run/']):
+    with patch.object(TRANSPORT, 'named_pipe', return_value=['/run/', '/var/run/']):
         assert _status(['show', 'neighbor', 'summary']) == 1
 
 
 def test_the_root_option_of_4_2_is_refused_with_what_replaced_it(capsys: pytest.CaptureFixture[str]) -> None:
-    assert _status(['--root', '/opt/exabgp', 'version']) == 2
+    # nothing is patched, so this one runs the command as it was built
+    with pytest.raises(SystemExit) as exited:
+        exabgpcli.main(['--root', '/opt/exabgp', 'version'])
+    assert exited.value.code == 2
     assert 'EXABGP_ROOT' in capsys.readouterr().err
 
 
