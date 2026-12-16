@@ -279,7 +279,7 @@ ExaBGP exited or restarted.  The process script will be restarted
 automatically by ExaBGP.
 
 **Rules announced but not installed on the router**
-- Check that the BGP session is established: `exabgpcli show neighbor summary`
+- Check that the BGP session is established: `exabgp run show neighbor summary`
 - Verify the router's FlowSpec validation policy.  Some routers reject
   FlowSpec rules unless the originator is the best-path next-hop.
 - Check the router's FlowSpec table: `show route table inetflow.0` (Juniper)

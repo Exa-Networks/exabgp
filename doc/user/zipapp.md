@@ -71,6 +71,21 @@ install -m 755 exabgp.pyz /usr/local/bin/exabgp
 exabgp version
 ```
 
+Programs written for ExaBGP 4.2 run `exabgpcli`, and read its answer as text. Run by that name,
+the zipapp is that command. Nothing installs the name unless you ask for it:
+
+```sh
+exabgp shell install exabgpcli      # links exabgpcli to exabgp, next to it
+exabgpcli show neighbor summary
+exabgp shell uninstall exabgpcli
+```
+
+`--directory DIR` puts the link somewhere else. An `exabgpcli` which is already there, the one
+of a 4.2 for example, is left alone.
+
+It is deprecated, and says so on stderr: `exabgp run` is the command to use in anything new. It
+answers in JSON.
+
 The `version` output names the file in use on its `From` line, which is the quickest way to
 check you are running the zipapp and not another ExaBGP installed on the machine.
 

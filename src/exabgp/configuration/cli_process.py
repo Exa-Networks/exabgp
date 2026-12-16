@@ -16,6 +16,9 @@ from typing import Any
 
 API_PREFIX = 'api-internal-cli'  # the name of a process exabgp adds itself starts with it
 
+# what a command written to that process starts with to be answered in the text of 5.x
+TEXT_PREFIX = 'text '
+
 # the environment variable enabling the process, and the mode the process is told
 MODES = (('exabgp_cli_pipe', 'pipe'), ('exabgp_cli_socket', 'socket'))
 

@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from exabgp.application import healthcheck
+from exabgp.application import exabgpcli, healthcheck
 
 # The first words `exabgp` accepts, in the order the completion scripts offer them. Any other
 # first word is a configuration file for `server`, as it was in 4.x. A test holds this list,
@@ -409,7 +409,7 @@ _exabgp() {
                 COMPREPLY=($(compgen -W "install uninstall completion" -- "$cur"))
             elif [[ $cword -eq 3 ]]; then
                 # After 'shell install/uninstall/completion', suggest shells
-                COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur"))
+                COMPREPLY=($(compgen -W "bash zsh fish exabgpcli" -- "$cur"))
             fi
             ;;
     esac
@@ -668,7 +668,7 @@ _exabgp() {
 
             _arguments \\
                 '1:command:((${shell_cmds}))' \\
-                '2:shell:(bash zsh fish)'
+                '2:shell:(bash zsh fish exabgpcli)'
             ;;
     esac
 }
@@ -831,6 +831,7 @@ complete -c exabgp -n '__fish_seen_subcommand_from shell' -a 'completion' -d 'Ge
 
 # After 'shell install/uninstall/completion', suggest shells
 complete -c exabgp -n '__fish_seen_subcommand_from shell; and __fish_seen_subcommand_from install uninstall completion' -a 'bash zsh fish'
+complete -c exabgp -n '__fish_seen_subcommand_from shell; and __fish_seen_subcommand_from install uninstall' -a 'exabgpcli' -d 'The deprecated 4.2 command'
 """.replace('@HEALTHCHECK_FISH@', _healthcheck_fish())
 
 
@@ -930,6 +931,16 @@ def cmdline(args: argparse.Namespace) -> int:
         sys.stderr.write('Usage: exabgp shell install [bash|zsh|fish]\n')
         sys.stderr.write('       exabgp shell uninstall [bash|zsh|fish]\n')
         sys.stderr.write('       exabgp shell completion <bash|zsh|fish>\n')
+        sys.stderr.write('       exabgp shell install|uninstall exabgpcli [--directory DIR]\n')
+        return 1
+
+    if args.shell == exabgpcli.NAME:
+        if args.shell_command == 'install':
+            return exabgpcli.install(args.directory)
+        return exabgpcli.uninstall(args.directory)
+
+    if getattr(args, 'directory', None) is not None:
+        sys.stderr.write(f'Error: --directory is for {exabgpcli.NAME}, a completion has its own place\n')
         return 1
 
     shell = args.shell if hasattr(args, 'shell') and args.shell else detect_shell()
@@ -965,9 +976,10 @@ def setargs(parser: argparse.ArgumentParser) -> None:
     install_parser.add_argument(
         'shell',
         nargs='?',
-        choices=['bash', 'zsh', 'fish'],
-        help='Shell to install completion for (auto-detects if not specified)',
+        choices=['bash', 'zsh', 'fish', exabgpcli.NAME],
+        help='Shell to install completion for (auto-detects if not specified), or the deprecated 4.2 command',
     )
+    install_parser.add_argument('--directory', metavar='DIR', help='Where exabgpcli is, if not next to exabgp')
 
     # 'shell uninstall' subcommand
     uninstall_parser = subparsers.add_parser(
@@ -978,9 +990,10 @@ def setargs(parser: argparse.ArgumentParser) -> None:
     uninstall_parser.add_argument(
         'shell',
         nargs='?',
-        choices=['bash', 'zsh', 'fish'],
-        help='Shell to uninstall completion for (auto-detects if not specified)',
+        choices=['bash', 'zsh', 'fish', exabgpcli.NAME],
+        help='Shell to uninstall completion for (auto-detects if not specified), or the deprecated 4.2 command',
     )
+    uninstall_parser.add_argument('--directory', metavar='DIR', help='Where exabgpcli is, if not next to exabgp')
 
     # 'shell completion' subcommand - outputs to stdout
     completion_parser = subparsers.add_parser(

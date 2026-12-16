@@ -53,6 +53,11 @@ Find what other users have done with it. Current documented use cases include DD
 install bin/healthcheck ${RPM_BUILD_ROOT}%{_bindir}
 mv ${RPM_BUILD_ROOT}%{_bindir} ${RPM_BUILD_ROOT}%{_sbindir}
 mv ${RPM_BUILD_ROOT}%{_sbindir}/healthcheck ${RPM_BUILD_ROOT}/%{_sbindir}/exabgp-healthcheck
+
+# the deprecated 4.2 command, which is only there when asked for: a relative link to exabgp
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=${RPM_BUILD_ROOT}%{python3_sitelib} \
+    %{__python3} ${RPM_BUILD_ROOT}%{_sbindir}/exabgp shell install exabgpcli
+
 install -d -m 744 ${RPM_BUILD_ROOT}/%{_sysconfdir}/
 install -d -m 755 ${RPM_BUILD_ROOT}/%{_sysconfdir}/exabgp/examples
 install etc/exabgp/*.conf ${RPM_BUILD_ROOT}/%{_sysconfdir}/exabgp/examples
@@ -90,7 +95,7 @@ ln -s %{_sysconfdir}/exabgp/examples/api-api.conf %{buildroot}/%{_sysconfdir}/ex
 %files -n exabgp
 %defattr(-,root,root,-)
 %attr(755, root, root) %{_sbindir}/exabgp
-%attr(755, root, root) %{_sbindir}/exabgpcli
+%{_sbindir}/exabgpcli
 %attr(755, root, root) %{_sbindir}/exabgp-cli
 %attr(755, root, root) %{_sbindir}/exabgp-healthcheck
 %dir %{_sysconfdir}/exabgp

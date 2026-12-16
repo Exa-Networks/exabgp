@@ -4,6 +4,15 @@ Version explained:
  - bug   : increase on bug or incremental changes
 
 Version 6.0.0:
+ * Feature: `exabgpcli` is back, the command line of 4.2 which programs still run: its arguments
+   are one command, and the answer is the text of 5.x, where `exabgp run` answers in JSON. It
+   is deprecated, says so on stderr, and is not installed unless asked for:
+   `exabgp shell install exabgpcli` links that name to the program, which is what exabgp does
+   when run by it. It uses the named pipes when there are some, the Unix socket otherwise, takes the
+   abbreviations 5.0 took (`show neigh summary`), and exits 0 once the command is sent, refused
+   or not.
+ * Fix: the Red Hat package makes the `exabgpcli` its spec lists, with
+   `exabgp shell install exabgpcli`. Nothing made that file since 5.0.
  * Fix: the table of `show neighbor summary` has the columns of 5.x again. `#pfx_in` had been
    added after `#recvd`, and what finds the state by counting from the right, as Andrisoft
    Wanguard does, read a number of messages instead. API 6 is answered in JSON, which is not

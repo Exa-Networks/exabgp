@@ -89,6 +89,10 @@ def _watchdog_context(pos: int, pre: list[str]) -> bool:
     return bool(pre) and (pre[-1] == 'announce' or pre[-1] == 'withdraw')
 
 
+# the shortest start of a word 5.x is let to abbreviate beyond the two letters always taken
+LONG_PREFIX_MIN_LENGTH = 3
+
+
 class CommandShortcuts:
     """Handles command shortcut expansion for CLI."""
 
@@ -133,16 +137,19 @@ class CommandShortcuts:
     ]
 
     @staticmethod
-    def _matches(token: str, nickname: str, full_name: str) -> bool:
+    def _matches(token: str, nickname: str, full_name: str, long_prefix: bool = False) -> bool:
         """Whether a token names this shortcut: the nickname, the full name, or a short prefix.
 
         A short prefix only stands for a full name the nickname abbreviates. 'id' is not the
         start of 'router-id' and the typo 'neighbour' is not the start of 'neighbor', so 'r'
         was taken for router-id and every 'n' or 'ne' for neighbor.
+
+        `long_prefix` takes 'neigh' and 'summ' as well, as 5.x did and `exabgpcli` still does.
         """
         if token == nickname or token == full_name:
             return True
-        return len(token) <= 2 and full_name.startswith(nickname) and full_name.startswith(token)
+        has_length = len(token) <= 2 or (long_prefix and len(token) >= LONG_PREFIX_MIN_LENGTH)
+        return has_length and full_name.startswith(nickname) and full_name.startswith(token)
 
     @staticmethod
     def _is_name(pos: int, tokens: list[str]) -> bool:
@@ -150,11 +157,12 @@ class CommandShortcuts:
         return pos >= 2 and tokens[-1] == 'watchdog' and tokens[-2] in ('announce', 'withdraw')
 
     @classmethod
-    def expand_shortcuts(cls, command: str) -> str:
+    def expand_shortcuts(cls, command: str, long_prefix: bool = False) -> str:
         """Expand shortcuts in a command string and apply CLI transformations.
 
         Args:
             command: The command string to process (e.g., "s n summary")
+            long_prefix: Whether three letters and more abbreviate a word too, as in 5.x
 
         Returns:
             Expanded and transformed command string (e.g., "show neighbor summary")
@@ -171,7 +179,7 @@ class CommandShortcuts:
         if not tokens:
             return command
 
-        expanded = cls.expand_token_list(tokens)
+        expanded = cls.expand_token_list(tokens, long_prefix)
         expanded_str = ' '.join(expanded).strip()
 
         # Apply CLI-to-API transformations
@@ -179,7 +187,7 @@ class CommandShortcuts:
         return transformed
 
     @classmethod
-    def expand_token_list(cls, tokens: list[str]) -> list[str]:
+    def expand_token_list(cls, tokens: list[str], long_prefix: bool = False) -> list[str]:
         """Expand shortcuts in a list of tokens.
 
         Args:
@@ -198,7 +206,7 @@ class CommandShortcuts:
             if cls._is_name(pos, expanded):
                 expanded.append(token)
                 continue
-            full_name = cls.get_expansion(token, pos, expanded)
+            full_name = cls.get_expansion(token, pos, expanded, long_prefix)
             if full_name == 'route-refresh' and expanded[-1:] == ['route']:
                 # 'announce r r': the command is 'announce route-refresh', not 'route refresh'
                 expanded[-1] = full_name
@@ -208,7 +216,7 @@ class CommandShortcuts:
         return expanded
 
     @classmethod
-    def get_expansion(cls, token: str, position: int, previous_tokens: list[str]) -> str:
+    def get_expansion(cls, token: str, position: int, previous_tokens: list[str], long_prefix: bool = False) -> str:
         """Get the expansion for a single token in context.
 
         Args:
@@ -228,7 +236,7 @@ class CommandShortcuts:
             'announce'
         """
         for nickname, full_name, match_condition in cls.SHORTCUTS:
-            if cls._matches(token, nickname, full_name) and match_condition(position, previous_tokens):
+            if cls._matches(token, nickname, full_name, long_prefix) and match_condition(position, previous_tokens):
                 return full_name
         return token
 

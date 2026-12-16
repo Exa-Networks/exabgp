@@ -16,13 +16,14 @@ if TYPE_CHECKING:
 
 from exabgp.bgp.message import Operational
 from exabgp.bgp.message.refresh import RouteRefresh
+from exabgp.configuration.cli_process import API_PREFIX, TEXT_PREFIX
 from exabgp.configuration.configuration import Configuration
 from exabgp.configuration.grammar.read import read_operational
 from exabgp.logger import lazyexc, lazymsg, log
 from exabgp.protocol.family import AFI, SAFI, Family
 from exabgp.reactor.api.dispatch import NoMatchingPeers, UnknownCommand
 from exabgp.reactor.api.dispatch.common import Handler
-from exabgp.reactor.api.dispatch.version import API_V6, dispatch_for
+from exabgp.reactor.api.dispatch.version import API_AUTO, API_V6, dispatch_for
 from exabgp.reactor.api.tokeniser import formated
 from exabgp.rib.route import Route
 from exabgp.util.isolated import isolated_async
@@ -74,6 +75,19 @@ class API:
         words = command.split()
         return words[-1] == 'json' if words else False
 
+    def _command_and_format(self, reactor: Reactor, service: str, command: str) -> tuple[str, bool]:
+        """The command to dispatch, and whether it is answered in JSON.
+
+        ExaBGP's own CLI helper is answered in v6 JSON, but for a command starting with `text`,
+        which `exabgpcli` sends: it is answered as 5.x did. It is said with each command, as one
+        helper relays those of every client, and before it, as what follows may be a route.
+        """
+        if service.startswith(API_PREFIX) and command.startswith(TEXT_PREFIX):
+            command = command[len(TEXT_PREFIX) :].strip()
+            return command, self._answers_in_json(API_AUTO, command)
+        api_version = reactor.processes.detect_api_version(service, command)
+        return command, self._answers_in_json(api_version, command)
+
     def _held_by_group(
         self, reactor: Reactor, service: str, handler: Handler, peers: list[str], remaining: str, use_json: bool
     ) -> bool:
@@ -109,8 +123,7 @@ class API:
         """
         from exabgp.reactor.api.command import group as group_cmd
 
-        api_version = reactor.processes.detect_api_version(service, command)
-        use_json = self._answers_in_json(api_version, command)
+        command, use_json = self._command_and_format(reactor, service, command)
 
         # Check if we're in group mode and this is an announce/withdraw command
         # (not group end which should be processed normally)
@@ -149,8 +162,7 @@ class API:
         """
         from exabgp.reactor.api.command import group as group_cmd
 
-        api_version = reactor.processes.detect_api_version(service, command)
-        use_json = self._answers_in_json(api_version, command)
+        command, use_json = self._command_and_format(reactor, service, command)
 
         # Check if we're in group mode and this is an announce/withdraw command
         # (not group end which should be processed normally)
