@@ -890,4 +890,5 @@ compiled module does not allow.
   17121 passed, 1 failed, the one below.
 - 1 in `tests/unit/test_reactor_idle.py`, red on main since 2d6190a2f (2026-11-27): the mocked
   encoder of the stalled helper returns None from `shutdown()`, where a str is declared.
-  **Status:** 🔄 fixed by bbd835e of pull request #1451 (wonderg), not merged.
+  **Status:** ✅ the helper has a real text encoder, as wonderg proposed in pull request #1451,
+  which is not merged. The file passes compiled and interpreted.
