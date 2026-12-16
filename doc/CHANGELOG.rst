@@ -4,6 +4,10 @@ Version explained:
  - bug   : increase on bug or incremental changes
 
 Version 6.0.0:
+ * Fix: the table of `show neighbor summary` has the columns of 5.x again. `#pfx_in` had been
+   added after `#recvd`, and what finds the state by counting from the right, as Andrisoft
+   Wanguard does, read a number of messages instead. API 6 is answered in JSON, which is not
+   changed.
  * Fix: a helper which a reload removes, or which a full reload restarts because its process
    section changed, has its routes withdrawn as `on-exit` says, as when it exits on its own.
    They stayed announced with nothing left to withdraw them. The `on-exit` and API version of

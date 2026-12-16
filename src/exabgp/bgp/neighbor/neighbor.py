@@ -622,7 +622,9 @@ Neighbor {peer-address}
 {prefixes}
 """.replace('\t', '  ')
 
-    summary_header: ClassVar[str] = 'Peer            AS        up/down state       |     #sent     #recvd    #pfx_in'
+    # the columns of 4.2 and 5.0, and no more: what parses them counts from the right. The JSON
+    # has the rest.
+    summary_header: ClassVar[str] = 'Peer            AS        up/down state       |     #sent     #recvd'
     summary_template: ClassVar[str] = '%-15s %-7s %9s %-12s %10d %10d'
 
     # The api flags of a process, by the key neighbor.api files them under, and the word printed for each.
@@ -971,8 +973,7 @@ Neighbor {peer-address}
         state_str = answer['state'].lower()
         update_in = answer['messages']['update'][0]
         update_out = answer['messages']['update'][1]
-        prefixes_rcvd = answer.get('prefixes', {}).get('received', 0)
-        return f'{peer_addr:<15} {peer_as_str:<7} {duration_str:>9} {state_str:<12} {update_in:>10} {update_out:>10} {prefixes_rcvd:>10}'
+        return f'{peer_addr:<15} {peer_as_str:<7} {duration_str:>9} {state_str:<12} {update_in:>10} {update_out:>10}'
 
 
 # Initialize the empty neighbor singleton

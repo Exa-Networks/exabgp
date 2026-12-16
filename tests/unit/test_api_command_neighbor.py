@@ -88,6 +88,14 @@ def test_show_summary_has_a_line_per_peer(text_daemon: Daemon) -> None:
     assert lines[-1] == 'done'
 
 
+def test_show_summary_has_the_columns_of_5_x(text_daemon: Daemon) -> None:
+    # what parses the table finds the state as the third word from the right: no column is added
+    text_daemon.establish(FIRST)
+    header, first, *_ = text_daemon.send('show neighbor summary')
+    assert header == 'Peer            AS        up/down state       |     #sent     #recvd'
+    assert first.split()[-3] == 'established'
+
+
 def test_show_summary_of_one_neighbor(text_daemon: Daemon) -> None:
     lines = text_daemon.send(f'show neighbor {FIRST} summary')
     assert [line.split()[0] for line in lines[1:-1]] == [FIRST]
