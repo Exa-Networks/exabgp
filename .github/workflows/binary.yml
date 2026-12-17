@@ -8,6 +8,8 @@ name: One-file binary
 # The Linux binaries are built in AlmaLinux 8 (glibc 2.28), so they run on RHEL 8, Debian
 # 10, Ubuntu 20.04 and anything newer: a binary only runs on a glibc at least as recent as
 # the one it was built with. They are tested on the runner itself, a newer system.
+#
+# GitHub cancels a macOS job it finds no runner for, so Linux waits for nothing from macOS.
 
 on:
   push:
@@ -81,16 +83,16 @@ jobs:
           path: dist/exabgp-*-darwin-*
           if-no-files-found: error
 
-  test:
+  test-linux:
     name: test ${{ matrix.os }}
-    needs: [linux, macos]
+    needs: linux
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]
+        os: ["ubuntu-latest", "ubuntu-24.04-arm"]
 
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7
 
       # the functional harness, and the API programs the configurations run, are Python:
@@ -115,3 +117,13 @@ jobs:
         run: |
           chmod +x dist/exabgp-*
           uv run ./qa/bin/build_binary --test "$(ls dist/exabgp-*)" --functional
+
+  test-macos:
+    name: test ${{ matrix.os }}
+    needs: macos
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: ["macos-latest"]
+
+    steps: *test-steps

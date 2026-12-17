@@ -14,6 +14,9 @@ name: Zipapp
 #
 # A pull request changing how the zipapp is built only builds and checks it.
 #
+# GitHub cancels a macOS job it finds no runner for. The nightly is published without that
+# check then, never when the check ran and failed. A release always needs it to pass.
+#
 # setup-uv, the one action from outside GitHub, is pinned to a commit: the zipapp it helps
 # build is published, and a tag can be moved.
 
@@ -118,10 +121,8 @@ jobs:
             python-version: "3.12"
           - os: ubuntu-latest
             python-version: "3.14"
-          - os: macos-latest
-            python-version: "3.12"
 
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7
 
       # the Python the zipapp runs with: its #! line asks for the python3 on the PATH
@@ -146,10 +147,28 @@ jobs:
           chmod +x dist/exabgp-*.pyz
           uv run ./release binary --test "$(ls dist/exabgp-*.pyz)" --functional
 
+  test-macos:
+    name: test ${{ matrix.os }} python ${{ matrix.python-version }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+
+    steps: *test-steps
+
   publish:
     name: Publish to ${{ needs.plan.outputs.release }}
-    needs: [plan, test]
-    if: needs.plan.outputs.release != '' && needs.plan.outputs.release != 'skip'
+    needs: [plan, test, test-macos]
+    # !cancelled() is about the run: without it, a macOS job with no runner skips this one
+    if: >-
+      ${{ !cancelled()
+      && needs.plan.outputs.release != '' && needs.plan.outputs.release != 'skip'
+      && needs.test.result == 'success'
+      && (needs.test-macos.result == 'success'
+      || (needs.plan.outputs.release == 'nightly' && needs.test-macos.result == 'cancelled')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
