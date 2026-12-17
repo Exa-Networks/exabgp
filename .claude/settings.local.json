@@ -2,8 +2,6 @@
   "permissions": {
     "allow": [
       "Read(/Users/thomas/Code/github.com/exa-networks/exabgp/**)",
-      "Glob(*)",
-      "Grep(*)",
       "Bash(rg:*)",
       "Bash(find:*)",
       "Bash(grep:*)",
