@@ -4,6 +4,8 @@ name: Compiled wheels (mypyc)
 # each supported Python and platform, installs each one and runs the functional suites
 # against it (qa/bin/test_wheel). The wheels are kept as artifacts: publishing them is a
 # release decision, see plan/wip-mypyc.md and doc/user/compiled-build.md.
+#
+# No macOS: GitHub often has no runner for it, which made the run red.
 
 on:
   push:
@@ -22,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]
+        os: ["ubuntu-latest", "ubuntu-24.04-arm"]
 
     steps:
       - uses: actions/checkout@v7

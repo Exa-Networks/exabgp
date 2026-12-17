@@ -892,3 +892,10 @@ compiled module does not allow.
   encoder of the stalled helper returns None from `shutdown()`, where a str is declared.
   **Status:** ✅ the helper has a real text encoder, as wonderg proposed in pull request #1451,
   which is not merged. The file passes compiled and interpreted.
+
+### 2026-12-17: macOS removed from the workflows
+
+GitHub often had no macOS runner to give, which cancelled the job and made the run red.
+`wheels.yml`, `binary.yml` and `zipapp.yml` now run on Linux only. SUPERSEDED BY this: "green
+on every platform" above means Linux x86_64 and arm64. macOS is checked by hand, on a Mac,
+with `qa/bin/test_everything --all` and `qa/bin/build_binary --functional`.

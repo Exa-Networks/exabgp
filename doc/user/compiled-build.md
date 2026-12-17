@@ -118,9 +118,9 @@ exabgp version                                             # Build  : mypyc
 
 The wheel only installs on the Python version and platform it was built for. The
 `Compiled wheels (mypyc)` workflow builds them for Python 3.12, 3.13, 3.14 and 3.15 on Linux
-(x86_64 and arm64) and macOS (arm64), installs each one and runs the functional suites
-against it with `qa/bin/test_wheel`. The wheels are kept as build artifacts: none is
-published to PyPI yet.
+(x86_64 and arm64), installs each one and runs the functional suites against it with
+`qa/bin/test_wheel`. The wheels are kept as build artifacts: none is published to PyPI yet.
+On macOS, build your own with the commands above.
 
 ## One-file executable
 
@@ -159,9 +159,9 @@ how the functional suites are pointed at it:
 env EXABGP_BINARY=$PWD/dist/exabgp-6.0.0-darwin-arm64 ./qa/bin/functional encoding --quiet
 ```
 
-The `One-file binary` workflow builds the binary on Linux x86_64, Linux arm64 and macOS
-arm64, then checks each one on a clean runner, the functional suites included, and keeps
-it as a build artifact. None is published yet.
+The `One-file binary` workflow builds the binary on Linux x86_64 and Linux arm64, then checks
+each one on a clean runner, the functional suites included, and keeps it as a build artifact.
+None is published yet. The binary for macOS is not built there: build it on a Mac.
 
 Its limits:
 
@@ -170,9 +170,8 @@ Its limits:
   workflow builds in AlmaLinux 8 (glibc 2.28), so its binaries run on RHEL 8, Debian 10,
   Ubuntu 20.04 and later. A binary built on your machine needs your machine's glibc or
   newer. musl systems (Alpine) are not covered
-- on macOS, it runs on the macOS version the bundled Python targets, or later. The
-  workflow uses the Python of `actions/setup-python`; a Homebrew Python targets the macOS
-  it is installed on
+- on macOS, it runs on the macOS version the bundled Python targets, or later. A Homebrew
+  Python targets the macOS it is installed on
 - the API programs a configuration runs are programs of their own: the Python ones, such
   as those under `etc/exabgp/run`, still need a Python on the host. ExaBGP's own CLI
   processes run the binary itself

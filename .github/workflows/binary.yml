@@ -9,7 +9,7 @@ name: One-file binary
 # 10, Ubuntu 20.04 and anything newer: a binary only runs on a glibc at least as recent as
 # the one it was built with. They are tested on the runner itself, a newer system.
 #
-# GitHub cancels a macOS job it finds no runner for, so Linux waits for nothing from macOS.
+# No macOS: GitHub often has no runner for it. Run qa/bin/build_binary on a Mac for one.
 
 on:
   push:
@@ -56,34 +56,7 @@ jobs:
           path: dist/exabgp-*-linux-*
           if-no-files-found: error
 
-  macos:
-    name: build macos-latest
-    runs-on: macos-latest
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
-
-      - name: Install dependencies
-        run: uv sync --frozen --python python3.12
-
-      - name: Build the binary
-        run: uv run ./qa/bin/build_binary
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: exabgp-binary-macos-latest
-          path: dist/exabgp-*-darwin-*
-          if-no-files-found: error
-
-  test-linux:
+  test:
     name: test ${{ matrix.os }}
     needs: linux
     runs-on: ${{ matrix.os }}
@@ -92,7 +65,7 @@ jobs:
       matrix:
         os: ["ubuntu-latest", "ubuntu-24.04-arm"]
 
-    steps: &test-steps
+    steps:
       - uses: actions/checkout@v7
 
       # the functional harness, and the API programs the configurations run, are Python:
@@ -117,13 +90,3 @@ jobs:
         run: |
           chmod +x dist/exabgp-*
           uv run ./qa/bin/build_binary --test "$(ls dist/exabgp-*)" --functional
-
-  test-macos:
-    name: test ${{ matrix.os }}
-    needs: macos
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: ["macos-latest"]
-
-    steps: *test-steps
