@@ -15,7 +15,9 @@ from __future__ import annotations
 import signal
 from unittest.mock import patch
 
+from exabgp.reactor import interrupt
 from exabgp.reactor.interrupt import Signal
+from tests import negotiation
 
 
 class TestSignalInit:
@@ -196,6 +198,25 @@ class TestMarkReady:
 
             assert sig._ready is True
             assert sig.received == Signal.NONE
+            assert sig._pending == []
+
+    def test_a_signal_landing_as_it_becomes_ready_is_taken(self) -> None:
+        """Deferred between the look at the queue and ready, it was left there unseen."""
+
+        class Landing(negotiation.interpreted(interrupt).Signal):  # a compiled class has no subclass
+            """SIGTERM lands just before ready is set, on a queue found empty."""
+
+            def __setattr__(self, name: str, value: object) -> None:
+                if name == '_ready' and value:
+                    self.sigterm(signal.SIGTERM, None)
+                super().__setattr__(name, value)
+
+        with patch('exabgp.reactor.interrupt.signal.signal'):
+            sig = Landing()
+            sig.mark_ready()
+
+            assert sig.received == Signal.SHUTDOWN
+            assert sig.number == signal.SIGTERM
             assert sig._pending == []
 
     def test_mark_ready_idempotent(self) -> None:

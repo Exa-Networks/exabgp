@@ -564,6 +564,7 @@ class Reactor:
         on their way to a peer, and is done here once they are gone, then returned. It was
         dropped instead: the signal was re-armed before the wait, so nothing remembered it.
         """
+        self.signal.report()
         signaled = self.signal.received
         if signaled != Signal.NONE:
             for key in self._peers:

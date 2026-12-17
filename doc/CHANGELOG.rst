@@ -4,6 +4,9 @@ Version explained:
  - bug   : increase on bug or incremental changes
 
 Version 6.0.0:
+ * Fix: a signal which arrives while a line of the log is being written is acted on. The handler
+   logged before it recorded what was asked for, and could not write in the middle of a write:
+   the log said `reentrant call`, and the shutdown, restart or reload asked for was lost.
  * Feature: `exabgpcli` is back, the command line of 4.2 which programs still run: its arguments
    are one command, and the answer is the text of 5.x, where `exabgp run` answers in JSON. It
    is deprecated, says so on stderr, and is not installed unless asked for:
