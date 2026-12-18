@@ -57,7 +57,7 @@ def main() -> None:
         shutdown_ok = False
         try:
             data = json.loads(response)
-            if data.get('answer') == 'shutdown':
+            if data.get('status') == 'shutdown in progress':
                 fail('  PASS: shutdown acknowledged (JSON)\n')
                 shutdown_ok = True
             else:

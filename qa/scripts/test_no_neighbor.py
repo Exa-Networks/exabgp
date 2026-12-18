@@ -85,12 +85,12 @@ def test_no_neighbor():
                         print(f'  {line}')
             return True
         else:
-            print('WARNING: Test completed but validation message not found')
-            print(f'Exit code: {exit_code}')
+            # ExaBGP exits 0 whatever the helper found, so only the helper's word is a pass:
+            # taking the exit code for one hid a failing shutdown check from 2025-11-21
+            print('FAILURE: the helper did not report success')
             if stderr:
                 print(f'STDERR:\n{stderr}')
-            # Still consider it success if exit code was 0
-            return exit_code == 0
+            return False
 
     except subprocess.TimeoutExpired:
         print('ERROR: Process did not terminate within timeout')
