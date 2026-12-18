@@ -164,8 +164,10 @@ class Update(Message):
             from exabgp.version import json as json_version
 
             assert update._parsed is not None  # Always set after parsing
+            # Protocol.send() decodes what we wrote with negotiated.outbound()
+            direction = 'receive' if negotiated.from_peer else 'send'
             return 'json {}'.format(
-                Response.JSON(json_version).update(negotiated.neighbor, 'receive', update._parsed, b'', b'', negotiated)
+                Response.JSON(json_version).update(negotiated.neighbor, direction, update._parsed, b'', b'', negotiated)
             )
 
         log.debug(lazyformat('decoded UPDATE', '', log_parsed), 'parser')

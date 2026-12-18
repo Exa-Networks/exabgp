@@ -4,6 +4,10 @@ Version explained:
  - bug   : increase on bug or incremental changes
 
 Version 6.0.0:
+ * Fix: a helper which asks for `send { refresh; }` is told of the BoRR and EoRR of an enhanced
+   route refresh (RFC 7313). They were decoded as an UPDATE once written, which failed: the
+   session closed with a NOTIFICATION after the BoRR, and the EoRR was never sent (#1454).
+   patch by: jd9091
  * Fix: a signal which arrives while a line of the log is being written is acted on. The handler
    logged before it recorded what was asked for, and could not write in the middle of a write:
    the log said `reentrant call`, and the shutdown, restart or reload asked for was lost.

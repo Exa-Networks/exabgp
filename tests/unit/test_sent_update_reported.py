@@ -9,7 +9,13 @@ first-AS check of RFC 4271 6.3 failed, and the route was reported as withdrawn.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 
+import pytest
+
+from exabgp.bgp.message import Update
+from exabgp.logger.option import echo, option
 from exabgp.reactor.protocol import Protocol
 from tests import negotiation
 
@@ -44,3 +50,22 @@ def test_an_ebgp_announce_we_sent_is_reported_as_an_announce() -> None:
     assert direction == 'send'
     assert [str(routed.nlri) for routed in collection.announces] == ['10.0.0.0/24']
     assert collection.withdraws == []
+
+
+@pytest.mark.parametrize('sent', [True, False])
+def test_the_debug_line_of_a_decoded_update_says_which_way_it_went(
+    sent: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    negotiated = negotiation.negotiated(local_as=LOCAL_AS, peer_as=PEER_AS)
+    # tests/conftest.py puts the logger back as it was
+    option.logger = logging.getLogger('test-sent-update-reported')
+    option.formater = echo
+    option.option = {**option.option, 'parser': True}
+    option.logit = {**option.logit, 'DEBUG': True}
+
+    with caplog.at_level(logging.DEBUG, logger='test-sent-update-reported'):
+        Update.unpack_message(SENT[19:], negotiated.outbound() if sent else negotiated)
+
+    (line,) = [line for line in caplog.messages if line.startswith('decoded UPDATE')]
+    said = json.loads(line[line.index('{') :])
+    assert said['neighbor']['direction'] == ('send' if sent else 'receive')
