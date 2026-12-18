@@ -241,9 +241,8 @@ class Protocol:
 
         if self._api.get(code, False):
             # decoded as we sent it, not as the peer will read it
-            update = Update(raw[19:])
-            update.parse(self.negotiated.outbound())
-            self._to_api('send', update, raw)
+            message = Message.unpack(message_id, raw[19:], self.negotiated.outbound())
+            self._to_api('send', message, raw)
 
     # Read from network .......................................................
 
