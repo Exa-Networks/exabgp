@@ -1121,9 +1121,12 @@ class Peer:
             Tuple of (updated new_routes generator, updated include_withdraw flag)
         """
         assert self.proto is not None, 'Protocol must be established'
-        if not new_routes and not self._holding_for_commands() and self.neighbor.rib.outgoing.pending():
-            log.debug(lazymsg('peer.update.generator.creating'), self.id())
-            new_routes = self.proto.new_update_generator(include_withdraw)
+        if not new_routes and not self._holding_for_commands():
+            if self.neighbor.rib.outgoing.pending():
+                log.debug(lazymsg('peer.update.generator.creating'), self.id())
+                new_routes = self.proto.new_update_generator(include_withdraw)
+            elif self.neighbor.rib.outgoing.flush_awaited():
+                self.neighbor.rib.outgoing.fire_flush_callbacks()
 
         if new_routes:
             for _ in range(routes_per_iteration):
