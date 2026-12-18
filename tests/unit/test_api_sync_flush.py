@@ -23,7 +23,7 @@ from exabgp.reactor.api.processes import Processes
 from exabgp.reactor.loop import Reactor
 from exabgp.reactor.network.incoming import Incoming
 from exabgp.reactor.peer import Peer
-from exabgp.reactor.protocol import Protocol
+from exabgp.reactor.protocol import Protocol, UpdateSender
 from exabgp.rib import RIB
 
 CONFIG = """
@@ -98,6 +98,9 @@ class _SyncHarness:
 
         self.sockets: list[socket.socket] = []
         self.peers: list[Peer] = []
+        # what each peer is part way through sending, kept between turns as Peer._main_loop does
+        self.senders: dict[str, UpdateSender | None] = {}
+        self.routes_per_iteration = 25
         for key, neighbor in self.cfg.neighbors.items():
             peer = Peer(neighbor, self.reactor)
             self.reactor.register_peer(key, peer)
@@ -126,7 +129,18 @@ class _SyncHarness:
 
     async def pump_peers_once(self) -> None:
         for peer in self.peers:
-            await peer._send_route_updates(None, True, 25)
+            # only an established session runs the loop which sends
+            if not peer.established():
+                continue
+            sender = self.senders.get(peer.id())
+            self.senders[peer.id()], _ = await peer._send_route_updates(sender, True, self.routes_per_iteration)
+
+    def received(self, index: int) -> bytes:
+        """What the far end of the connection of peer `index` was sent since last asked."""
+        try:
+            return self.sockets[index * 2 + 1].recv(1 << 20)
+        except BlockingIOError:
+            return b''
 
     async def send_command(self, cmd: str, timeout: float = 0.5) -> tuple[bool, list[str]]:
         self.reactor.api.process(self.reactor, 'helper', cmd)
@@ -239,5 +253,48 @@ async def test_send_route_updates_fires_awaited_callback_when_not_pending() -> N
         await peer._send_route_updates(None, True, 25)
         assert event.is_set()
         assert not peer.neighbor.rib.outgoing.flush_awaited()
+    finally:
+        h.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_waits_for_the_batch_already_being_sent() -> None:
+    """Building a batch empties the RIB, so pending() is False with most of it still unsent."""
+    h = _SyncHarness()
+    try:
+        # one MED each, so one UPDATE each
+        for med in range(40):
+            command = f'peer 127.0.0.1 announce route 10.0.{med}.0/24 next-hop 1.2.3.4 med {med}'
+            h.reactor.api.process(h.reactor, 'helper', command)
+        await h.reactor._pass()
+        h.read_helper()
+
+        h.routes_per_iteration = 5
+        await h.pump_peers_once()
+        last_route = bytes([24, 10, 0, 39])
+        assert not h.peers[0].neighbor.rib.outgoing.pending()
+        assert h.senders[h.peers[0].id()] is not None
+        assert last_route not in h.received(0)
+
+        ok, lines = await h.send_command(
+            'peer 127.0.0.1 announce route 10.0.39.0/24 next-hop 1.2.3.4 med 39 sync', timeout=5.0
+        )
+        assert ok
+        assert lines == ['done']
+        assert last_route in h.received(0)
+    finally:
+        h.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_does_not_wait_for_a_session_not_established() -> None:
+    """A connection whose OPEN exchange is not over sends no route, so nothing would answer."""
+    h = _SyncHarness()
+    try:
+        h.peers[0].fsm.change(FSM.OPENCONFIRM)
+        ok, lines = await h.send_command('peer 127.0.0.1 announce route 10.0.0.0/24 next-hop 1.2.3.4 sync')
+        assert ok
+        assert lines == ['done']
+        assert not h.peers[0].neighbor.rib.outgoing.flush_awaited()
     finally:
         h.close()
