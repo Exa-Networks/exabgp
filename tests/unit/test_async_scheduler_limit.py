@@ -8,7 +8,10 @@ the peers to leave the RIB alone until what a helper wrote together has all been
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
+import types
+from collections.abc import Generator, Iterator
+from typing import Any
 
 import pytest
 
@@ -66,4 +69,27 @@ async def test_a_coroutine_among_generators_runs_as_a_command() -> None:
 
     await scheduler._run_async()
     assert seen == [True]
+    assert not scheduler.applying_commands
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('after_generator', [False, True])
+async def test_scheduler_awaits_a_command_that_is_also_an_iterator(after_generator: bool) -> None:
+    """mypyc callbacks support both next() and await. Only await waits for the peer."""
+    scheduler = ASYNC()
+    seen: list[bool] = []
+
+    @types.coroutine
+    def command() -> Generator[Any, None, None]:
+        flushed = asyncio.Event()
+        asyncio.get_running_loop().call_soon(flushed.set)
+        yield from flushed.wait().__await__()
+        seen.append(scheduler.applying_commands)
+
+    if after_generator:
+        scheduler.schedule('generator', 'generator', steps(1))
+    scheduler.schedule('command', 'command', command())
+    await scheduler._run_async()
+    assert seen == [True]
+    assert scheduler.ready()
     assert not scheduler.applying_commands

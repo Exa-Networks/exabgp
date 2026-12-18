@@ -83,8 +83,11 @@ class ASYNC:
         return not self._async
 
     def _is_coroutine(self, callback: Any) -> bool:
-        """Check if callback is a coroutine or coroutine function"""
-        return inspect.iscoroutine(callback) or inspect.iscoroutinefunction(callback)
+        """A mypyc coroutine is awaitable but inspect.iscoroutine returns False.
+
+        Advancing it with next() resumes it before the Future it yielded is ready.
+        """
+        return inspect.isawaitable(callback) or inspect.iscoroutinefunction(callback)
 
     def schedule(self, uid: str, command: str, callback: Any) -> None:
         """Schedule a callback (generator or coroutine) for execution
@@ -106,7 +109,7 @@ class ASYNC:
         running: deque[tuple[str, Any]] = deque()
         for uid, callback in self._async:
             if deluid is None or uid == deluid:
-                if inspect.iscoroutine(callback) or inspect.isgenerator(callback):
+                if inspect.isgenerator(callback) or (inspect.isawaitable(callback) and hasattr(callback, 'close')):
                     callback.close()
                 continue
             running.append((uid, callback))
@@ -156,7 +159,7 @@ class ASYNC:
         # Check if we have a mix of generators and coroutines
         _first_uid, first_callback = self._async[0]
 
-        if inspect.iscoroutine(first_callback) or inspect.iscoroutinefunction(first_callback):
+        if self._is_coroutine(first_callback):
             # Process ALL coroutines in the queue atomically
             # This ensures commands sent together (like "announce\nclear\n") are
             # executed atomically before peers read the RIB
@@ -194,7 +197,7 @@ class ASYNC:
         """Advance one callback once: whether it has more to do."""
         with isolated(self._failed(uid)):
             try:
-                if inspect.iscoroutine(callback) or inspect.iscoroutinefunction(callback):
+                if self._is_coroutine(callback):
                     await self._run_command(callback)
                     return False
                 # Old style: resume generator (may yield multiple times)
@@ -208,7 +211,7 @@ class ASYNC:
         """Run a coroutine queued among generators as the coroutine branch would."""
         self.applying_commands = True
         try:
-            if inspect.iscoroutine(callback):
+            if inspect.isawaitable(callback):
                 await callback
             else:
                 await callback()
@@ -219,7 +222,7 @@ class ASYNC:
         """Run every queued coroutine, including those the ones running schedule."""
         while self._async:
             uid, callback = self._async.popleft()
-            if not (inspect.iscoroutine(callback) or inspect.iscoroutinefunction(callback)):
+            if not self._is_coroutine(callback):
                 # Mixed queue - shouldn't happen, but handle gracefully
                 # Put it back and switch to generator processing
                 self._async.appendleft((uid, callback))
@@ -227,4 +230,4 @@ class ASYNC:
             # one callback which fails does not stop the next; the guard holds no break or
             # continue, which mypyc can not compile inside the try/finally a `with` is
             with isolated(self._failed(uid)):
-                await (callback if inspect.iscoroutine(callback) else callback())
+                await (callback if inspect.isawaitable(callback) else callback())
