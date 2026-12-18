@@ -137,7 +137,7 @@ def parse_sync_mode(command: str, reactor: Reactor, service: str) -> tuple[str, 
 
 
 def register_flush_callbacks(peers: list[str], reactor: Reactor, sync_mode: bool) -> list[asyncio.Event]:
-    """Register flush callbacks for all connected peers if sync mode enabled.
+    """Register flush callbacks for all connected peers with pending updates if sync mode enabled.
 
     Returns:
         List of asyncio.Event objects to await (empty if not sync mode)
@@ -146,12 +146,12 @@ def register_flush_callbacks(peers: list[str], reactor: Reactor, sync_mode: bool
     if sync_mode:
         for peer_key in peers:
             peer = reactor._peers.get(peer_key)
-            # Only wait for peers with active session and RIB
-            if peer and peer.proto and peer.proto.connection:
+            # Only wait for peers with an active session and pending outgoing RIB updates
+            if peer and peer.proto and peer.proto.connection and peer.neighbor.rib.outgoing.pending():
                 event = peer.neighbor.rib.outgoing.register_flush_callback()
                 flush_events.append(event)
                 log.debug(lazymsg('sync.callback.registered peer={p}', p=peer_key), 'api')
-            # Skip peers with session down - don't wait for them
+            # Skip peers with session down or nothing queued to flush
     return flush_events
 
 
@@ -171,9 +171,6 @@ def announce_route(
                     await reactor.processes.answer_error(service, error_msg)
                     return
 
-                # Register flush callbacks for connected peers (if sync mode)
-                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
                 if await refused(self, reactor, service, peers, routes):
                     return
 
@@ -183,7 +180,8 @@ def announce_route(
                     self.log_message(f'route added to {peer_list} : {route.extensive()}')
                     await asyncio.sleep(0)
 
-                # Wait for all peers to flush to wire (if sync mode)
+                # Wait for all peers with pending updates to flush to wire (if sync mode)
+                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
                 if flush_events:
                     await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -217,9 +215,6 @@ def withdraw_route(
                     await reactor.processes.answer_error(service, error_msg)
                     return
 
-                # Register flush callbacks for connected peers (if sync mode)
-                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
                 for route in routes:
                     # NextHop is a mandatory field (but we do not require it for withdraws)
                     if route.nexthop is IP.NoNextHop:
@@ -233,7 +228,8 @@ def withdraw_route(
                         self.log_failure(f'route not found on {peer_list} : {route.extensive()}')
                     await asyncio.sleep(0)
 
-                # Wait for all peers to flush to wire (if sync mode)
+                # Wait for all peers with pending updates to flush to wire (if sync mode)
+                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
                 if flush_events:
                     await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -268,16 +264,14 @@ def announce_vpls(
             if await refused(self, reactor, service, peers, routes):
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 reactor.configuration.announce_route(peers, route, service)
                 peer_list = ', '.join(peers) if peers else 'all peers'
                 self.log_message(f'vpls added to {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -308,9 +302,6 @@ def withdraw_vpls(
                 await reactor.processes.answer_error(service)
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 if reactor.configuration.withdraw_route(peers, route):
                     peer_list = ', '.join(peers) if peers else 'all peers'
@@ -320,7 +311,8 @@ def withdraw_vpls(
                     self.log_failure(f'vpls not found on {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -354,16 +346,14 @@ def announce_attributes(
                 if await refused(self, reactor, service, peers, routes):
                     return
 
-                # Register flush callbacks for connected peers (if sync mode)
-                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
                 for route in routes:
                     reactor.configuration.announce_route(peers, route, service)
                     peer_list = ', '.join(peers) if peers else 'all peers'
                     self.log_message(f'route added to {peer_list} : {route.extensive()}')
                     await asyncio.sleep(0)
 
-                # Wait for all peers to flush to wire (if sync mode)
+                # Wait for all peers with pending updates to flush to wire (if sync mode)
+                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
                 if flush_events:
                     await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -396,9 +386,6 @@ def withdraw_attribute(
                     await reactor.processes.answer_error(service)
                     return
 
-                # Register flush callbacks for connected peers (if sync mode)
-                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
                 for route in routes:
                     if reactor.configuration.withdraw_route(peers, route):
                         peer_list = ', '.join(peers) if peers else 'all peers'
@@ -409,7 +396,8 @@ def withdraw_attribute(
                         self.log_failure(f'route not found on {peer_list} : {route.extensive()}')
                         await asyncio.sleep(0)
 
-                # Wait for all peers to flush to wire (if sync mode)
+                # Wait for all peers with pending updates to flush to wire (if sync mode)
+                flush_events = register_flush_callbacks(peers, reactor, sync_mode)
                 if flush_events:
                     await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -444,16 +432,14 @@ def announce_flow(
             if await refused(self, reactor, service, peers, routes):
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 reactor.configuration.announce_route(peers, route, service)
                 peer_list = ', '.join(peers) if peers else 'all peers'
                 self.log_message(f'flow added to {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -484,9 +470,6 @@ def withdraw_flow(
                 await reactor.processes.answer_error(service)
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 if reactor.configuration.withdraw_route(peers, route):
                     peer_list = ', '.join(peers) if peers else 'all peers'
@@ -496,7 +479,8 @@ def withdraw_flow(
                     self.log_failure(f'flow not found on {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -666,16 +650,14 @@ def announce_ipv4(
             if await refused(self, reactor, service, peers, routes):
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 reactor.configuration.announce_route(peers, route, service)
                 peer_list = ', '.join(peers) if peers else 'all peers'
                 self.log_message(f'ipv4 added to {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -706,9 +688,6 @@ def withdraw_ipv4(
                 await reactor.processes.answer_error(service)
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 if reactor.configuration.withdraw_route(peers, route):
                     peer_list = ', '.join(peers) if peers else 'all peers'
@@ -718,7 +697,8 @@ def withdraw_ipv4(
                     self.log_failure(f'ipv4 not found on {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -751,16 +731,14 @@ def announce_ipv6(
             if await refused(self, reactor, service, peers, routes):
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 reactor.configuration.announce_route(peers, route, service)
                 peer_list = ', '.join(peers) if peers else 'all peers'
                 self.log_message(f'ipv6 added to {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
@@ -791,9 +769,6 @@ def withdraw_ipv6(
                 await reactor.processes.answer_error(service)
                 return
 
-            # Register flush callbacks for connected peers (if sync mode)
-            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
-
             for route in routes:
                 if reactor.configuration.withdraw_route(peers, route):
                     peer_list = ', '.join(peers) if peers else 'all peers'
@@ -803,7 +778,8 @@ def withdraw_ipv6(
                     self.log_failure(f'ipv6 not found on {peer_list} : {route.extensive()}')
                 await asyncio.sleep(0)
 
-            # Wait for all peers to flush to wire (if sync mode)
+            # Wait for all peers with pending updates to flush to wire (if sync mode)
+            flush_events = register_flush_callbacks(peers, reactor, sync_mode)
             if flush_events:
                 await asyncio.gather(*[e.wait() for e in flush_events])
 
