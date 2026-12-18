@@ -1018,7 +1018,7 @@ factory: dict[AFI, dict[int, type[IComponent]]] = {AFI.ipv4: {}, AFI.ipv6: {}}
 
 
 class FlowPacketContent(IComponent, FlowIPv4):
-    """Experimental IPv4 Packet Content Filter in the draft-05 FSv1 wire format."""
+    """Experimental IPv4 Packet Content Filter (draft-ietf-idr-fsv2-content-filter-00, FSv1)."""
 
     ID = 0x0E  # Local prototype value. The draft leaves the FSv1 type unassigned.
     NAME = 'packet-content'
@@ -1042,22 +1042,31 @@ class FlowPacketContent(IComponent, FlowIPv4):
     def pack(self) -> bytes:
         return pack('!BHB', 0x10 | self.offset_type, self.offset, len(self.content)) + self.content + self.mask
 
+    def __copy__(self) -> Self:
+        return type(self)(self.offset_type, self.offset, self.content, self.mask)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Self:
+        new = self.__copy__()
+        memo[id(self)] = new
+        return new
+
     @classmethod
     def make(cls, bgp: Buffer) -> tuple[IComponent, Buffer]:
         if len(bgp) < 4:
-            raise ValueError('truncated packet-content header')
+            raise Notify.short(3, 10, 'packet-content header', 4, len(bgp))
         if bgp[0] >> 4 != 1:
-            raise ValueError('packet-content requires an IPv4 packet type')
+            raise Notify(3, 10, 'packet-content requires an IPv4 packet type')
         length = bgp[3]
         end = 4 + 2 * length
         if len(bgp) < end:
-            raise ValueError('truncated packet-content value')
-        return (
-            cls(
+            raise Notify.short(3, 10, 'packet-content value', end, len(bgp))
+        try:
+            component = cls(
                 bgp[0] & 0x0F, int.from_bytes(bgp[1:3], 'big'), bytes(bgp[4 : 4 + length]), bytes(bgp[4 + length : end])
-            ),
-            bgp[end:],
-        )
+            )
+        except ValueError as exc:
+            raise Notify(3, 10, str(exc)) from None
+        return component, bgp[end:]
 
     def short(self) -> str:
         return f'ipv4 {self.OFFSET_TYPES[self.offset_type]} {self.offset} 0x{self.content.hex()} 0x{self.mask.hex()}'
@@ -1415,7 +1424,40 @@ class Flow(NLRI):
         ports = [FlowAnyPort.ID, FlowDestinationPort.ID, FlowSourcePort.ID]
         if any(ID in self.rules for ID in icmp) and any(ID in self.rules for ID in ports):
             return 'a flow route matching an ICMP type or code and a port matches no packet, ICMP has no ports'
+        # draft-ietf-idr-fsv2-content-filter-00 section 2.1.2: transport payloads require their protocol.
+        contents = self.rules.get(FlowPacketContent.ID)
+        protocols = self.rules.get(FlowIPProtocol.ID)
+        if contents and protocols:
+            content = contents[0]
+            assert isinstance(content, FlowPacketContent)
+            offset_name = content.OFFSET_TYPES[content.offset_type]
+            required = {'udp-payload': Protocol.UDP, 'tcp-payload': Protocol.TCP}.get(offset_name)
+            if required is not None and not self._matches_protocol(required, protocols):
+                return f'packet-content {offset_name} can not match the specified IP protocol'
         return ''
+
+    @staticmethod
+    def _matches_protocol(protocol: int, rules: list[IComponent]) -> bool:
+        # Numeric comparisons in a group are ANDed; the groups are ORed (RFC 8955 4.2.1.1).
+        group = False
+        for index, rule in enumerate(rules):
+            assert isinstance(rule, FlowIPProtocol)
+            value = int(rule.value)
+            comparison = (
+                NumericOperator.LT
+                if protocol < value
+                else NumericOperator.GT
+                if protocol > value
+                else NumericOperator.EQ
+            )
+            matches = bool(rule.operations & comparison)
+            if index and rule.operations & NumericOperator.AND:
+                group = group and matches
+            else:
+                if group:
+                    return True
+                group = matches
+        return group
 
     def add(self, rule: Any) -> bool:  # Any is FlowRule
         """Add a rule to the Flow NLRI, False when rule_conflict() refuses it.

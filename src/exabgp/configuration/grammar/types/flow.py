@@ -45,7 +45,14 @@ from exabgp.configuration.grammar import shape
 from exabgp.configuration.grammar.error import ConfigError
 from exabgp.configuration.grammar.shape import Shape
 from exabgp.configuration.grammar.types.base import Printed, Type, WordOrSyntax
-from exabgp.configuration.grammar.types.word import decimal, is_decimal, lenient_number
+from exabgp.configuration.grammar.types.word import (
+    choice,
+    decimal,
+    decimal_or_hexadecimal,
+    is_decimal,
+    is_hexadecimal,
+    lenient_number,
+)
 from exabgp.configuration.grammar.words import Words
 from exabgp.logger import lazymsg, log
 from exabgp.protocol.family import AFI
@@ -125,16 +132,19 @@ class Operation(Type[list[Any]]):
 
 
 def _content_octets(word: str) -> bytes:
-    if not word.lower().startswith('0x') or len(word) % 2:
+    if not is_hexadecimal(word) or len(word) % 2:
         raise ValueError('packet-content expects complete 0x-prefixed octets')
     return bytes.fromhex(word[2:])
+
+
+_PACKET_CONTENT_OFFSET_TYPE = choice('packet-content offset type', list(FlowPacketContent.OFFSET_TYPES))
 
 
 def _packet_content(words: Words) -> list[FlowPacketContent]:
     if words.word().lower() != 'ipv4':
         raise ValueError('packet-content supports IPv4 only')
-    offset_type = FlowPacketContent.OFFSET_TYPES.index(words.word().lower())
-    offset = int(words.word(), 0)
+    offset_type = FlowPacketContent.OFFSET_TYPES.index(_PACKET_CONTENT_OFFSET_TYPE.parse(words))
+    offset = decimal_or_hexadecimal(words.word())
     content = _content_octets(words.word())
     mask = _content_octets(words.word())
     return [FlowPacketContent(offset_type, offset, content, mask)]
@@ -146,8 +156,8 @@ PACKET_CONTENT = Operation(
     'ipv4 <ip-header|ip-payload|udp-payload|tcp-payload> <offset> <content-hex> <mask-hex>',
     ['ipv4 udp-payload 0 0x5858 0xffff'],
     shape.string(
-        pattern=r'ipv4 (ip-header|ip-payload|udp-payload|tcp-payload) (\d+|0x[0-9a-fA-F]+)'
-        r' 0x([0-9a-fA-F]{2}){1,255} 0x([0-9a-fA-F]{2}){1,255}'
+        pattern=r'ipv4 (ip-header|ip-payload|udp-payload|tcp-payload) ([0-9]+|0[xX][0-9a-fA-F]+)'
+        r' 0[xX]([0-9a-fA-F]{2}){1,255} 0[xX]([0-9a-fA-F]{2}){1,255}'
     ),
 )
 

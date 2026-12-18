@@ -269,12 +269,15 @@ class FlowRoute:
         return Route(nlri, self.attributes, nexthop=self.nexthop)
 
 
-def propagated(route: Route) -> list[Route]:
+def propagated(route: Route, announce: bool) -> list[Route]:
     """The route, or nothing when no packet can match it (RFC 8955 4.2 SHOULD NOT propagate).
 
     Dropped with a warning rather than refused: a configuration which loaded before still
     loads, and the operator is told which route is not announced and why.
     """
+    # An impossible route may have been announced before this check existed; let it be withdrawn.
+    if not announce:
+        return [route]
     reason = cast(Flow, route.nlri).unmatchable()
     if not reason:
         return [route]
@@ -309,7 +312,7 @@ class FlowLine(RouteStatement):
                 raise ConfigError(where, str(exc)) from None
         if not built.nlri.rules:
             raise ConfigError(start, NO_MATCH)
-        return propagated(built.route())
+        return propagated(built.route(), words.context.announce)
 
     def printed(self, route: Route) -> list[WordOrSyntax]:
         # a one-line route has no next-hop, and matches what it is given: nothing is possible
@@ -524,7 +527,7 @@ class FlowRouteSection(Collector[list[Route]]):
             built.apply(spec, value, line=False)
         if not built.nlri.rules:
             raise ValueError(NO_MATCH)
-        routes = propagated(built.route())
+        routes = propagated(built.route(), context.announce)
         context.routes.extend(routes)
         return routes
 
@@ -600,7 +603,9 @@ class AnnounceFlowLine(RouteStatement):
             raise ConfigError(
                 start, f'a flow route with a route distinguisher is announced as {self.afi.name()} flow-vpn'
             )
-        return [Route(Flow.from_settings(settings), attributes, nexthop=settings.nexthop)]
+        return propagated(
+            Route(Flow.from_settings(settings), attributes, nexthop=settings.nexthop), words.context.announce
+        )
 
     @staticmethod
     def _apply(settings: FlowSettings, attributes: AttributeCollection, spec: FlowValue, value: Any) -> None:
