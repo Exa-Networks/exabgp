@@ -91,7 +91,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # setup-python has no 3.8 for Ubuntu 26.04, which ubuntu-latest now is
+          - os: ubuntu-24.04
             python-version: "3.8"
           - os: ubuntu-latest
             python-version: "3.15"

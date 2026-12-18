@@ -11,6 +11,8 @@ Version 5.0.16:
    an UPDATE, which failed: the session closed with a NOTIFICATION and
    neither was sent (#1454).
    patch by: jd9091
+ * CI: Python 3.8 and 3.9 are tested on Ubuntu 24.04, as GitHub has
+   neither for the Ubuntu 26.04 its latest runner became.
 
 Version 5.0.15:
  * CI: this release only fixes CI, ExaBGP itself is unchanged from
