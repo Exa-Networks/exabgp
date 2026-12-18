@@ -197,7 +197,8 @@ class Protocol:
         code = 'send-{}'.format(Message.CODE.short(raw[18]))
         self.peer.stats[code] += 1
         if self.neighbor.api.get(code, False):
-            message = Update.unpack_message(raw[19:], Direction.OUT, self.negotiated)
+            # the RIB also sends the BoRR and EoRR of an enhanced refresh through here
+            message = Message.unpack(raw[18], raw[19:], Direction.OUT, self.negotiated)
             self._to_api('send', message, raw)
 
         for boolean in self.connection.writer(raw):

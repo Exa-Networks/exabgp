@@ -6,6 +6,11 @@ Version explained:
 Version 5.0.16:
  * Feature: Python 3.15 is supported. CI tests it, the zipapp is checked
    with it, and PyPI lists it.
+ * Fix: a helper which asks for "send { refresh; }" is told of the BoRR
+   and EoRR of an enhanced route refresh (RFC 7313). They were decoded as
+   an UPDATE, which failed: the session closed with a NOTIFICATION and
+   neither was sent (#1454).
+   patch by: jd9091
 
 Version 5.0.15:
  * CI: this release only fixes CI, ExaBGP itself is unchanged from
