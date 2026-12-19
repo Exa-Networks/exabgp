@@ -77,6 +77,8 @@ class _Configuration:
         self.neighbors: dict[str, Any] = {}
         # Global route store: index -> Route (shared across neighbors)
         self._routes: dict[bytes, Route] = {}
+        # Neighbors holding each indexed route: index -> set of neighbor names
+        self._route_peers: dict[bytes, set[str]] = {}
 
     def store_route(self, route: Route) -> bytes:
         """Store route in global store, incrementing refcount.
@@ -111,6 +113,18 @@ class _Configuration:
             return False
         if route.ref_dec() <= 0:
             del self._routes[index]
+            self._route_peers.pop(index, None)
+        return True
+
+    def _release_route_peer(self, index: bytes, neighbor_name: str) -> bool:
+        """Release a peer's reference to an indexed route if it holds one."""
+        holders = self._route_peers.get(index)
+        if holders is None or neighbor_name not in holders:
+            return False
+        holders.remove(neighbor_name)
+        if not holders:
+            del self._route_peers[index]
+        self.release_route(index)
         return True
 
     def get_route(self, index: bytes) -> Route | None:
@@ -124,6 +138,30 @@ class _Configuration:
         """
         return self._routes.get(index)
 
+    def _announce_route_peers(self, peers: list[str], route: Route, owner: str = '') -> list[str]:
+        """Announce route to matching peers and return the names of peers that accepted it."""
+        announced: list[str] = []
+        for neighbor_name in self.neighbors:
+            if neighbor_name in peers:
+                neighbor = self.neighbors[neighbor_name]
+                if route.nlri.family().afi_safi() in neighbor.families():
+                    # resolve_self creates a copy with resolved nexthop
+                    resolved = neighbor.resolve_self(route)
+                    if _sendable(neighbor_name, neighbor, route):
+                        # a route naming a watchdog is held by it, as a configured one is
+                        neighbor.rib.outgoing.add_to_rib_watchdog(resolved, owner=owner)
+                        announced.append(neighbor_name)
+                else:
+                    log.error(
+                        lazymsg(
+                            'route.family.unconfigured family={family} neighbor={neighbor}',
+                            family=route.nlri.short(),
+                            neighbor=neighbor_name,
+                        ),
+                        'configuration',
+                    )
+        return announced
+
     def announce_route(self, peers: list[str], route: Route, owner: str = '') -> bool:
         """Announce route to matching peers.
 
@@ -135,27 +173,7 @@ class _Configuration:
         Returns:
             True if route was announced to at least one peer
         """
-        result = False
-        for neighbor_name in self.neighbors:
-            if neighbor_name in peers:
-                neighbor = self.neighbors[neighbor_name]
-                if route.nlri.family().afi_safi() in neighbor.families():
-                    # resolve_self creates a copy with resolved nexthop
-                    resolved = neighbor.resolve_self(route)
-                    if _sendable(neighbor_name, neighbor, route):
-                        # a route naming a watchdog is held by it, as a configured one is
-                        neighbor.rib.outgoing.add_to_rib_watchdog(resolved, owner=owner)
-                        result = True
-                else:
-                    log.error(
-                        lazymsg(
-                            'route.family.unconfigured family={family} neighbor={neighbor}',
-                            family=route.nlri.short(),
-                            neighbor=neighbor_name,
-                        ),
-                        'configuration',
-                    )
-        return result
+        return bool(self._announce_route_peers(peers, route, owner))
 
     def withdraw_route(self, peers: list[str], route: Route) -> bool:
         """Withdraw route from matching peers.
@@ -168,12 +186,15 @@ class _Configuration:
             True if route was withdrawn from at least one peer
         """
         result = False
+        index = route.index() if self._route_peers else b''
         for neighbor_name in self.neighbors:
             if neighbor_name in peers:
                 neighbor = self.neighbors[neighbor_name]
                 if route.nlri.family().afi_safi() in neighbor.families():
                     # resolve_self creates a copy with resolved nexthop
                     neighbor.rib.outgoing.del_from_rib(_withdrawable(neighbor, route))
+                    if index:
+                        self._release_route_peer(index, neighbor_name)
                     result = True
                 else:
                     log.error(
@@ -198,11 +219,17 @@ class _Configuration:
             Tuple of (route_index, success) where success is True if
             route was announced to at least one peer
         """
-        # Store in global store for index-based lookup
-        index = self.store_route(route)
-        # Announce to peers
-        success = self.announce_route(peers, route, owner)
-        return index, success
+        index = route.index()
+        announced = self._announce_route_peers(peers, route, owner)
+        if not announced:
+            return index, False
+
+        holders = self._route_peers.setdefault(index, set())
+        for neighbor_name in announced:
+            if neighbor_name not in holders:
+                holders.add(neighbor_name)
+                self.store_route(route)
+        return index, True
 
     def withdraw_route_by_index(self, peers: list[str], index: bytes) -> bool:
         """Withdraw route by its index.
@@ -218,18 +245,21 @@ class _Configuration:
         if route is None:
             return False
 
+        holders = self._route_peers.get(index)
         # del_from_rib handles withdraws - no need to set action on route
         result = False
         for neighbor_name in self.neighbors:
             if neighbor_name in peers:
+                if holders is not None and neighbor_name not in holders:
+                    continue
                 neighbor = self.neighbors[neighbor_name]
                 if route.nlri.family().afi_safi() in neighbor.families():
                     neighbor.rib.outgoing.del_from_rib(_withdrawable(neighbor, route))
+                    if holders is not None:
+                        self._release_route_peer(index, neighbor_name)
+                    else:
+                        self.release_route(index)
                     result = True
-
-        # Release from global store
-        if result:
-            self.release_route(index)
 
         return result
 

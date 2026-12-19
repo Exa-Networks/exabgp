@@ -165,6 +165,30 @@ def test_remove_by_index(daemon: Daemon) -> None:
     assert daemon.announced(SECOND) == []
 
 
+def test_remove_by_index_one_peer_at_a_time(daemon: Daemon) -> None:
+    (added,) = answer(daemon.send('peer * routes add route 10.0.0.0/24 next-hop 1.2.3.4'))
+    lines = daemon.send(f'peer {FIRST} routes remove index {added["index"]}')
+    assert answer(lines) == [{'removed': True, 'index': added['index']}]
+    assert lines[-1] == 'done'
+    assert daemon.announced(FIRST) == []
+    assert daemon.announced(SECOND) == ['10.0.0.0/24']
+
+    lines = daemon.send(f'peer {SECOND} routes remove index {added["index"]}')
+    assert answer(lines) == [{'removed': True, 'index': added['index']}]
+    assert lines[-1] == 'done'
+    assert daemon.announced(SECOND) == []
+    assert daemon.reactor.configuration.get_route(bytes.fromhex(added['index'])) is None
+
+
+def test_remove_by_route_releases_indexed_entry(daemon: Daemon) -> None:
+    (added,) = answer(daemon.send(f'peer {FIRST} routes add route 10.9.0.0/24 next-hop 1.2.3.4'))
+    lines = daemon.send(f'peer {FIRST} routes remove route 10.9.0.0/24')
+    assert answer(lines) == [{'removed': True, 'route': '10.9.0.0/24', 'index': added['index']}]
+    assert lines[-1] == 'done'
+    assert daemon.announced(FIRST) == []
+    assert daemon.reactor.configuration.get_route(bytes.fromhex(added['index'])) is None
+
+
 def test_remove_of_an_index_which_is_not_there(daemon: Daemon) -> None:
     (added,) = answer(daemon.send('peer * routes add route 10.0.0.0/24 next-hop 1.2.3.4'))
     daemon.send(f'peer * routes remove index {added["index"]}')

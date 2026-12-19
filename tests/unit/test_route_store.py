@@ -275,11 +275,23 @@ class TestRouteIndex:
         assert route1.index() != route2.index()
 
 
+def create_mock_neighbor(families: set[tuple[AFI, SAFI]] | None = None) -> Mock:
+    """Create a minimal mock neighbor for _Configuration route tests."""
+    neighbor = Mock()
+    neighbor.families.return_value = families if families is not None else {(AFI.ipv4, SAFI.unicast)}
+    neighbor.resolve_self.side_effect = lambda r: r
+    neighbor.next_hop_is_the_peer.return_value = ''
+    neighbor.as_path_not_ours.return_value = ''
+    neighbor.rib.outgoing.add_to_rib_watchdog = Mock()
+    neighbor.rib.outgoing.del_from_rib = Mock()
+    return neighbor
+
+
 class TestConfigurationIndexedMethods:
     """Test _Configuration announce_route_indexed and withdraw_route_by_index."""
 
     def test_announce_route_indexed_returns_index_and_success(self):
-        """announce_route_indexed returns (index, False) when no neighbors."""
+        """announce_route_indexed returns (index, False) and does not store when no neighbors match."""
         config = _Configuration()
         route = create_route()
 
@@ -287,16 +299,18 @@ class TestConfigurationIndexedMethods:
 
         assert index == route.index()
         assert success is False  # No neighbors configured
-        assert config._routes[index] is route
+        assert index not in config._routes
+        assert route._refcount == 0
 
     def test_announce_route_indexed_stores_in_global(self):
-        """announce_route_indexed stores route in global store."""
+        """announce_route_indexed stores route in global store when announced to a neighbor."""
         config = _Configuration()
+        config.neighbors['peer1'] = create_mock_neighbor()
         route = create_route()
 
-        index, _ = config.announce_route_indexed(['peer1'], route)
+        index, success = config.announce_route_indexed(['peer1'], route)
 
-        # Route is in global store
+        assert success is True
         assert config.get_route(index) is route
         assert route._refcount == 1
 
@@ -309,13 +323,94 @@ class TestConfigurationIndexedMethods:
         assert result is False
 
     def test_withdraw_route_by_index_no_neighbors(self):
-        """withdraw_route_by_index returns False when no matching neighbors."""
+        """withdraw_route_by_index returns False when no matching neighbors hold the route."""
         config = _Configuration()
+        config.neighbors['peer1'] = create_mock_neighbor()
         route = create_route()
         index, _ = config.announce_route_indexed(['peer1'], route)
 
-        result = config.withdraw_route_by_index(['peer1'], index)
+        result = config.withdraw_route_by_index(['peer2'], index)
 
-        assert result is False  # No neighbors configured
+        assert result is False
         # Route still in store (not released because no withdrawal happened)
         assert config.get_route(index) is route
+        assert route._refcount == 1
+
+    def test_multi_peer_indexed_announce_and_per_peer_withdraw(self):
+        """Announcing to two peers tracks per-peer refcounts so removing one keeps the other."""
+        config = _Configuration()
+        config.neighbors['peer1'] = create_mock_neighbor()
+        config.neighbors['peer2'] = create_mock_neighbor()
+        route = create_route('10.0.0.0/24', '1.2.3.4')
+
+        index, success = config.announce_route_indexed(['peer1', 'peer2'], route)
+
+        assert success is True
+        assert route._refcount == 2
+        assert config.get_route(index) is route
+
+        # Withdraw from peer1 only: route must remain in store for peer2
+        assert config.withdraw_route_by_index(['peer1'], index) is True
+        assert route._refcount == 1
+        assert config.get_route(index) is route
+
+        # Repeated withdraw on peer1 must not decrement peer2's refcount
+        assert config.withdraw_route_by_index(['peer1'], index) is False
+        assert route._refcount == 1
+        assert config.get_route(index) is route
+
+        # Withdraw from peer2: last reference released, entry removed
+        assert config.withdraw_route_by_index(['peer2'], index) is True
+        assert route._refcount == 0
+        assert config.get_route(index) is None
+        assert index not in config._routes
+
+    def test_multi_peer_withdraw_by_index_all_peers_at_once(self):
+        """Withdrawing an indexed route from all holding peers in one call releases all refs."""
+        config = _Configuration()
+        config.neighbors['peer1'] = create_mock_neighbor()
+        config.neighbors['peer2'] = create_mock_neighbor()
+        route = create_route('10.0.1.0/24', '1.2.3.4')
+
+        index, _ = config.announce_route_indexed(['peer1', 'peer2'], route)
+        assert route._refcount == 2
+
+        assert config.withdraw_route_by_index(['peer1', 'peer2'], index) is True
+        assert route._refcount == 0
+        assert index not in config._routes
+
+    def test_duplicate_indexed_announce_same_peer_does_not_inflate_refcount(self):
+        """Re-announcing the same indexed route to the same peer keeps refcount at 1."""
+        config = _Configuration()
+        config.neighbors['peer1'] = create_mock_neighbor()
+        route1 = create_route('10.0.2.0/24', '1.2.3.4')
+        route2 = create_route('10.0.2.0/24', '5.6.7.8')
+
+        index1, _ = config.announce_route_indexed(['peer1'], route1)
+        index2, _ = config.announce_route_indexed(['peer1'], route2)
+
+        assert index1 == index2
+        assert route1._refcount == 1
+        assert config.withdraw_route_by_index(['peer1'], index1) is True
+        assert index1 not in config._routes
+
+    def test_withdraw_route_by_spec_cleans_up_indexed_store(self):
+        """withdraw_route releases indexed store references without leaking entries."""
+        config = _Configuration()
+        config.neighbors['peer1'] = create_mock_neighbor()
+        config.neighbors['peer2'] = create_mock_neighbor()
+        announced = create_route('10.9.0.0/24', '1.2.3.4')
+        withdrawn = create_route('10.9.0.0/24', '')
+
+        index, _ = config.announce_route_indexed(['peer1', 'peer2'], announced)
+        assert announced._refcount == 2
+
+        # Withdraw by route spec from peer1 only
+        assert config.withdraw_route(['peer1'], withdrawn) is True
+        assert announced._refcount == 1
+        assert config.get_route(index) is announced
+
+        # Withdraw remaining peer by index still succeeds and removes the entry
+        assert config.withdraw_route_by_index(['peer2'], index) is True
+        assert announced._refcount == 0
+        assert index not in config._routes
