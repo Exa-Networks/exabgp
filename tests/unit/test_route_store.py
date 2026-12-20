@@ -26,6 +26,7 @@ option.logger = mock_logger
 from exabgp.bgp.message.update.attribute.collection import AttributeCollection  # noqa: E402
 from exabgp.bgp.message.update.nlri.cidr import CIDR  # noqa: E402
 from exabgp.bgp.message.update.nlri.inet import INET  # noqa: E402
+from exabgp.bgp.neighbor.neighbor import Neighbor  # noqa: E402
 from exabgp.configuration.configuration import _Configuration  # noqa: E402
 from exabgp.protocol.family import AFI, SAFI  # noqa: E402
 from exabgp.protocol.ip import IP  # noqa: E402
@@ -275,15 +276,14 @@ class TestRouteIndex:
         assert route1.index() != route2.index()
 
 
-def create_mock_neighbor(families: set[tuple[AFI, SAFI]] | None = None) -> Mock:
-    """Create a minimal mock neighbor for _Configuration route tests."""
-    neighbor = Mock()
-    neighbor.families.return_value = families if families is not None else {(AFI.ipv4, SAFI.unicast)}
-    neighbor.resolve_self.side_effect = lambda r: r
-    neighbor.next_hop_is_the_peer.return_value = ''
-    neighbor.as_path_not_ours.return_value = ''
-    neighbor.rib.outgoing.add_to_rib_watchdog = Mock()
-    neighbor.rib.outgoing.del_from_rib = Mock()
+def create_neighbor(families: set[tuple[AFI, SAFI]] | None = None) -> Neighbor:
+    """Create a real Neighbor with an enabled, isolated RIB for _Configuration route tests."""
+    neighbor = Neighbor()
+    family_set = families if families is not None else {(AFI.ipv4, SAFI.unicast)}
+    for family in family_set:
+        neighbor.add_family(family)
+    neighbor.rib.enable(f'test-route-store-{neighbor.uid}', True, True, family_set)
+    neighbor.rib.uncache()
     return neighbor
 
 
@@ -305,7 +305,7 @@ class TestConfigurationIndexedMethods:
     def test_announce_route_indexed_stores_in_global(self):
         """announce_route_indexed stores route in global store when announced to a neighbor."""
         config = _Configuration()
-        config.neighbors['peer1'] = create_mock_neighbor()
+        config.neighbors['peer1'] = create_neighbor()
         route = create_route()
 
         index, success = config.announce_route_indexed(['peer1'], route)
@@ -325,7 +325,7 @@ class TestConfigurationIndexedMethods:
     def test_withdraw_route_by_index_no_neighbors(self):
         """withdraw_route_by_index returns False when no matching neighbors hold the route."""
         config = _Configuration()
-        config.neighbors['peer1'] = create_mock_neighbor()
+        config.neighbors['peer1'] = create_neighbor()
         route = create_route()
         index, _ = config.announce_route_indexed(['peer1'], route)
 
@@ -339,8 +339,8 @@ class TestConfigurationIndexedMethods:
     def test_multi_peer_indexed_announce_and_per_peer_withdraw(self):
         """Announcing to two peers tracks per-peer refcounts so removing one keeps the other."""
         config = _Configuration()
-        config.neighbors['peer1'] = create_mock_neighbor()
-        config.neighbors['peer2'] = create_mock_neighbor()
+        config.neighbors['peer1'] = create_neighbor()
+        config.neighbors['peer2'] = create_neighbor()
         route = create_route('10.0.0.0/24', '1.2.3.4')
 
         index, success = config.announce_route_indexed(['peer1', 'peer2'], route)
@@ -368,8 +368,8 @@ class TestConfigurationIndexedMethods:
     def test_multi_peer_withdraw_by_index_all_peers_at_once(self):
         """Withdrawing an indexed route from all holding peers in one call releases all refs."""
         config = _Configuration()
-        config.neighbors['peer1'] = create_mock_neighbor()
-        config.neighbors['peer2'] = create_mock_neighbor()
+        config.neighbors['peer1'] = create_neighbor()
+        config.neighbors['peer2'] = create_neighbor()
         route = create_route('10.0.1.0/24', '1.2.3.4')
 
         index, _ = config.announce_route_indexed(['peer1', 'peer2'], route)
@@ -382,7 +382,7 @@ class TestConfigurationIndexedMethods:
     def test_duplicate_indexed_announce_same_peer_does_not_inflate_refcount(self):
         """Re-announcing the same indexed route to the same peer keeps refcount at 1."""
         config = _Configuration()
-        config.neighbors['peer1'] = create_mock_neighbor()
+        config.neighbors['peer1'] = create_neighbor()
         route1 = create_route('10.0.2.0/24', '1.2.3.4')
         route2 = create_route('10.0.2.0/24', '5.6.7.8')
 
@@ -397,8 +397,8 @@ class TestConfigurationIndexedMethods:
     def test_withdraw_route_by_spec_cleans_up_indexed_store(self):
         """withdraw_route releases indexed store references without leaking entries."""
         config = _Configuration()
-        config.neighbors['peer1'] = create_mock_neighbor()
-        config.neighbors['peer2'] = create_mock_neighbor()
+        config.neighbors['peer1'] = create_neighbor()
+        config.neighbors['peer2'] = create_neighbor()
         announced = create_route('10.9.0.0/24', '1.2.3.4')
         withdrawn = create_route('10.9.0.0/24', '')
 
@@ -414,3 +414,57 @@ class TestConfigurationIndexedMethods:
         assert config.withdraw_route_by_index(['peer2'], index) is True
         assert announced._refcount == 0
         assert index not in config._routes
+
+    def test_release_peer_routes_releases_only_target_peer(self):
+        """release_peer_routes releases every indexed route held by one peer without affecting others."""
+        config = _Configuration()
+        config.neighbors['peer1'] = create_neighbor()
+        config.neighbors['peer2'] = create_neighbor()
+        route = create_route('10.10.0.0/24', '1.2.3.4')
+
+        index, _ = config.announce_route_indexed(['peer1', 'peer2'], route)
+        assert route._refcount == 2
+
+        config.release_peer_routes('peer1')
+        assert route._refcount == 1
+        assert config.get_route(index) is route
+        assert config._route_peers[index] == {'peer2'}
+
+        # Repeated release for peer1 is a no-op
+        config.release_peer_routes('peer1')
+        assert route._refcount == 1
+
+        # Releasing peer2 drops the last reference and cleans up both maps
+        config.release_peer_routes('peer2')
+        assert route._refcount == 0
+        assert config.get_route(index) is None
+        assert index not in config._routes
+        assert index not in config._route_peers
+
+    def test_prune_route_peers_handles_removed_neighbor_and_dropped_family(self):
+        """_prune_route_peers drops refs for removed neighbors and dropped families, keeping valid ones."""
+        config = _Configuration()
+        config.neighbors['peer1'] = create_neighbor()
+        config.neighbors['peer2'] = create_neighbor()
+        config.neighbors['peer3'] = create_neighbor()
+        route = create_route('10.11.0.0/24', '1.2.3.4')
+
+        index, _ = config.announce_route_indexed(['peer1', 'peer2', 'peer3'], route)
+        assert route._refcount == 3
+
+        # Remove peer1, drop IPv4 from peer2, keep peer3 unchanged
+        del config.neighbors['peer1']
+        config.neighbors['peer2'] = create_neighbor({(AFI.ipv6, SAFI.unicast)})
+
+        config._prune_route_peers()
+        assert route._refcount == 1
+        assert config.get_route(index) is route
+        assert config._route_peers[index] == {'peer3'}
+
+        # Removing the last valid peer clears the route completely
+        del config.neighbors['peer3']
+        config._prune_route_peers()
+        assert route._refcount == 0
+        assert config.get_route(index) is None
+        assert index not in config._routes
+        assert index not in config._route_peers

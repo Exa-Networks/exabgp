@@ -181,6 +181,11 @@ class OutgoingRIB(Cache):
     def owned(self, owner: str) -> list[Route]:
         return list(self._owned.get(owner, {}).values())
 
+    def owned_indexes(self, owner: str) -> set[bytes]:
+        indexes = set(self._owned.get(owner, ()))
+        indexes.update(index for index, given_by in self._watchdog_owner.items() if given_by == owner)
+        return indexes
+
     def _watchdog_withdrawn(self, route_index: bytes) -> bool:
         return any(route_index in routes.get('-', {}) for routes in self._watchdog.values())
 

@@ -192,8 +192,11 @@ class Reactor:
 
         async def callback() -> None:
             for name, neighbor in self.configuration.neighbors.items():
+                released = neighbor.rib.outgoing.owned_indexes(service) if self.configuration._route_peers else set()
                 routes = [neighbor.resolve_self(route) for route in neighbor.routes]
                 count = neighbor.rib.outgoing.withdraw_owner(service, routes)
+                for index in released:
+                    self.configuration.release_route_peer(index, name)
                 if count:
                     log.warning(
                         lazymsg(

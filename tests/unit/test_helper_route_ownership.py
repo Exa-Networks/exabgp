@@ -378,8 +378,9 @@ def test_the_reactor_withdraws_the_helper_routes_on_every_neighbour() -> None:
         f'n{index}': SimpleNamespace(rib=SimpleNamespace(outgoing=each), routes=[], resolve_self=lambda r: r)
         for index, each in enumerate(ribs)
     }
-    # the reactor only walks configuration.neighbors, and each neighbour's routes and rib
-    reactor = Reactor(SimpleNamespace(neighbors=neighbors))
+    config = Configuration([])
+    config.neighbors = neighbors
+    reactor = Reactor(config)
 
     reactor._withdraw_helper_routes('helper')
     scheduled = list(reactor.asynchronous._async)
@@ -445,7 +446,9 @@ async def test_full_reload_withdraws_before_the_successor_reannounces_the_same_p
     rib.add_to_rib(route(OTHER), owner='healthcheck')
     list(rib.updates(grouped=False))
     neighbor = SimpleNamespace(rib=SimpleNamespace(outgoing=rib), routes=[], resolve_self=lambda r: r)
-    reactor = Reactor(SimpleNamespace(neighbors={'n': neighbor}))
+    config = Configuration([])
+    config.neighbors = {'n': neighbor}
+    reactor = Reactor(config)
     reactor.processes = processes
 
     processes.start({'healthcheck': dict(configuration, run=['/bin/cat', '-u'])}, restart=True)

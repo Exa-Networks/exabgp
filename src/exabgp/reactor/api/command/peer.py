@@ -376,6 +376,7 @@ def peer_delete(self: API, reactor: Reactor, service: str, peers: list[str], com
                     # Remove from configuration
                     if peer_name in reactor.configuration.neighbors:
                         del reactor.configuration.neighbors[peer_name]
+                    reactor.configuration.release_peer_routes(peer_name)
 
                     # Remove from dynamic peers tracking
                     if peer_name in reactor._dynamic_peers:

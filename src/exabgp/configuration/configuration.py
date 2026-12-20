@@ -116,7 +116,7 @@ class _Configuration:
             self._route_peers.pop(index, None)
         return True
 
-    def _release_route_peer(self, index: bytes, neighbor_name: str) -> bool:
+    def release_route_peer(self, index: bytes, neighbor_name: str) -> bool:
         """Release a peer's reference to an indexed route if it holds one."""
         holders = self._route_peers.get(index)
         if holders is None or neighbor_name not in holders:
@@ -126,6 +126,25 @@ class _Configuration:
             del self._route_peers[index]
         self.release_route(index)
         return True
+
+    def release_peer_routes(self, neighbor_name: str) -> None:
+        """Release every indexed route reference held by a neighbor."""
+        if not self._route_peers:
+            return
+        for index in [idx for idx, holders in self._route_peers.items() if neighbor_name in holders]:
+            self.release_route_peer(index, neighbor_name)
+
+    def _prune_route_peers(self) -> None:
+        """Release indexed route references for removed neighbors or dropped families."""
+        if not self._route_peers:
+            return
+        for index, holders in list(self._route_peers.items()):
+            route = self._routes.get(index)
+            family = route.nlri.family().afi_safi() if route is not None else None
+            for neighbor_name in list(holders):
+                neighbor = self.neighbors.get(neighbor_name)
+                if neighbor is None or (family is not None and family not in neighbor.families()):
+                    self.release_route_peer(index, neighbor_name)
 
     def get_route(self, index: bytes) -> Route | None:
         """Get route by index (O(1) lookup).
@@ -141,8 +160,9 @@ class _Configuration:
     def _announce_route_peers(self, peers: list[str], route: Route, owner: str = '') -> list[str]:
         """Announce route to matching peers and return the names of peers that accepted it."""
         announced: list[str] = []
+        peer_set = set(peers)
         for neighbor_name in self.neighbors:
-            if neighbor_name in peers:
+            if neighbor_name in peer_set:
                 neighbor = self.neighbors[neighbor_name]
                 if route.nlri.family().afi_safi() in neighbor.families():
                     # resolve_self creates a copy with resolved nexthop
@@ -186,15 +206,16 @@ class _Configuration:
             True if route was withdrawn from at least one peer
         """
         result = False
+        peer_set = set(peers)
         index = route.index() if self._route_peers else b''
         for neighbor_name in self.neighbors:
-            if neighbor_name in peers:
+            if neighbor_name in peer_set:
                 neighbor = self.neighbors[neighbor_name]
                 if route.nlri.family().afi_safi() in neighbor.families():
                     # resolve_self creates a copy with resolved nexthop
                     neighbor.rib.outgoing.del_from_rib(_withdrawable(neighbor, route))
                     if index:
-                        self._release_route_peer(index, neighbor_name)
+                        self.release_route_peer(index, neighbor_name)
                     result = True
                 else:
                     log.error(
@@ -246,17 +267,18 @@ class _Configuration:
             return False
 
         holders = self._route_peers.get(index)
+        peer_set = set(peers)
         # del_from_rib handles withdraws - no need to set action on route
         result = False
         for neighbor_name in self.neighbors:
-            if neighbor_name in peers:
+            if neighbor_name in peer_set:
                 if holders is not None and neighbor_name not in holders:
                     continue
                 neighbor = self.neighbors[neighbor_name]
                 if route.nlri.family().afi_safi() in neighbor.families():
                     neighbor.rib.outgoing.del_from_rib(_withdrawable(neighbor, route))
                     if holders is not None:
-                        self._release_route_peer(index, neighbor_name)
+                        self.release_route_peer(index, neighbor_name)
                     else:
                         self.release_route(index)
                     result = True
@@ -461,6 +483,7 @@ class Configuration(_Configuration):
             if name in self._previous_neighbors:
                 neighbor.previous = self._previous_neighbors[name]
         self._previous_neighbors = {}
+        self._prune_route_peers()
 
         self._link()
         return True

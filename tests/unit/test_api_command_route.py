@@ -12,6 +12,7 @@ error when the command did not do what it was asked.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 
 import pytest
@@ -187,6 +188,41 @@ def test_remove_by_route_releases_indexed_entry(daemon: Daemon) -> None:
     assert lines[-1] == 'done'
     assert daemon.announced(FIRST) == []
     assert daemon.reactor.configuration.get_route(bytes.fromhex(added['index'])) is None
+
+
+def test_helper_exit_releases_indexed_route(daemon: Daemon) -> None:
+    (added,) = answer(daemon.send('peer * routes add route 10.9.1.0/24 next-hop 1.2.3.4'))
+    raw_index = bytes.fromhex(added['index'])
+    assert daemon.reactor.configuration.get_route(raw_index) is not None
+
+    daemon.reactor._withdraw_helper_routes(HELPER)
+    asyncio.run(daemon._run_scheduled())
+
+    assert daemon.announced(FIRST) == []
+    assert daemon.announced(SECOND) == []
+    assert daemon.reactor.configuration.get_route(raw_index) is None
+    assert daemon.reactor.configuration._route_peers == {}
+
+
+def test_peer_delete_releases_indexed_route(daemon: Daemon) -> None:
+    (added,) = answer(daemon.send('peer * routes add route 10.9.2.0/24 next-hop 1.2.3.4'))
+    raw_index = bytes.fromhex(added['index'])
+    route = daemon.reactor.configuration.get_route(raw_index)
+    assert route is not None
+    assert route._refcount == 2
+
+    lines = daemon.send(f'peer delete {FIRST}')
+    assert lines[-1] == 'done'
+    assert route._refcount == 1
+    assert daemon.reactor.configuration.get_route(raw_index) is route
+
+    lines = daemon.send(f'peer {SECOND} routes remove index {added["index"]}')
+    assert answer(lines) == [{'removed': True, 'index': added['index']}]
+    assert lines[-1] == 'done'
+    assert daemon.announced(SECOND) == []
+    assert route._refcount == 0
+    assert daemon.reactor.configuration.get_route(raw_index) is None
+    assert raw_index not in daemon.reactor.configuration._route_peers
 
 
 def test_remove_of_an_index_which_is_not_there(daemon: Daemon) -> None:
