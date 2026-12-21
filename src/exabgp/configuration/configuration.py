@@ -134,6 +134,18 @@ class _Configuration:
         for index in [idx for idx, holders in self._route_peers.items() if neighbor_name in holders]:
             self.release_route_peer(index, neighbor_name)
 
+    def release_announced_routes(self, neighbor_name: str) -> None:
+        """Release the indexed routes a neighbor's adj-rib-out holds, which is about to be cleared.
+
+        Not every one the neighbor has: a route its watchdog holds back is not announced, so
+        the clear does not withdraw it.
+        """
+        neighbor = self.neighbors.get(neighbor_name)
+        if not self._route_peers or neighbor is None:
+            return
+        for route in neighbor.rib.outgoing.cached_routes():
+            self.release_route_peer(route.index(), neighbor_name)
+
     def _prune_route_peers(self) -> None:
         """Release indexed route references for removed neighbors or dropped families."""
         if not self._route_peers:

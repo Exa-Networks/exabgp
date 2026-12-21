@@ -190,6 +190,7 @@ def clear_adj_rib(self: API, reactor: Reactor, service: str, peers: list[str], c
         self.log_message(f'clearing adjb-rib-{direction} for {peer_names}')
         for peer_name in peer_list:
             if direction == 'out':
+                reactor.configuration.release_announced_routes(peer_name)
                 reactor.neighbor_rib_out_withdraw(peer_name)
             else:
                 reactor.neighbor_rib_in_clear(peer_name)
