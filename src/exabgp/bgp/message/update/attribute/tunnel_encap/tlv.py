@@ -252,3 +252,7 @@ class GenericSubTLV(SubTLV):
 
     def json(self) -> str:
         return f'"unknown-subtlv-{self._subtype}": "{hexstring(self._packed)}"'
+
+    def __str__(self) -> str:
+        # the default is the address of the object, which AttributeCollection.index() would hold
+        return f'unknown-subtlv-{self._subtype}:{hexstring(self._packed)}'
