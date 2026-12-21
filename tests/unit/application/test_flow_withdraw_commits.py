@@ -112,3 +112,21 @@ def test_environment_dry_run_controls_acl_installation(value: str | None, tmp_pa
     expected = value in ('1', 'yes', 'on', 'enable', 'TrUe')
     assert dry is expected
     assert output == ('' if expected else 'applied\n')
+
+
+def test_a_reload_which_could_not_be_run_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The rule is on disk and not in the switch, and nothing said so."""
+
+    def missing(*_: Any, **__: Any) -> None:
+        raise FileNotFoundError(2, 'No such file or directory', 'cl-acltool')
+
+    monkeypatch.setattr(ACL, 'path', f'{tmp_path}/')
+    monkeypatch.setattr(ACL, '_known', {})
+    monkeypatch.setattr(ACL, 'dry', False)
+    monkeypatch.setattr(subprocess, 'Popen', missing)
+    ACL.clear()
+    said = capsys.readouterr()
+    assert said.err.startswith('flow: could not reload the switch ACLs, cl-acltool -i failed: ')
+    assert said.out == ''

@@ -75,7 +75,9 @@ class ACL:
                 stdout=subprocess.PIPE,
             )
             output: bytes = acltool.communicate()[0]
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            sys.stderr.write(f'flow: could not reload the switch ACLs, cl-acltool -i failed: {exc}\n')
+            sys.stderr.flush()
             return b''
         return output
 
