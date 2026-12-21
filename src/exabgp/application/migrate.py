@@ -15,7 +15,10 @@ import argparse
 import contextlib
 import json
 import re
+import signal
+import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +29,9 @@ from exabgp.reactor.api.dispatch.v4 import translate_v4_to_v6
 
 CONF_VERSIONS = ('3.4', '4', '5', 'main')
 API_VERSIONS = ('4', '5', 'main')
+
+# how long a program run by `api --exec` has to stop: less than ExaBGP gives us (2 seconds)
+EXEC_STOP_SECONDS = 1.5
 
 
 @dataclass
@@ -694,6 +700,93 @@ def cmdline_conf(cmdarg: argparse.Namespace) -> int:
     return 0
 
 
+def _pass_on_sigterm(proc: subprocess.Popen[str]) -> threading.Event:
+    """Have a SIGTERM stop the program, and say so in the event returned.
+
+    ExaBGP signals the bridge, its helper, and not the program the bridge runs. What the
+    program writes as it leaves is still relayed, and the bridge ends when it has.
+    """
+    stopping = threading.Event()
+
+    def stop(signum: int, frame: object) -> None:
+        if stopping.is_set():
+            return
+        stopping.set()
+        proc.terminate()
+        # ExaBGP kills us soon after, and a program which ignores the signal would outlive us
+        killer = threading.Timer(EXEC_STOP_SECONDS, proc.kill)
+        killer.daemon = True
+        killer.start()
+
+    signal.signal(signal.SIGTERM, stop)
+    return stopping
+
+
+def _exec_bridge(cmdarg: argparse.Namespace) -> int:
+    """Run a program written for another version of the API, translating both ways."""
+    try:
+        proc = subprocess.Popen(
+            cmdarg.exec_cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            text=True,
+            bufsize=1,  # Line buffered
+        )
+    except FileNotFoundError:
+        sys.stderr.write(f'Error: command not found: {cmdarg.exec_cmd[0]}\n')
+        return 1
+    except PermissionError:
+        sys.stderr.write(f'Error: permission denied: {cmdarg.exec_cmd[0]}\n')
+        return 1
+
+    stopping = _pass_on_sigterm(proc)
+
+    # Thread to handle stdin: read from sys.stdin, reverse transform, write to proc.stdin
+    def stdin_handler() -> None:
+        assert proc.stdin is not None
+        try:
+            for line in sys.stdin:
+                # Reverse transform: NEW ExaBGP JSON -> OLD format for script
+                new_line, _ = reverse_migrate_api_line(line, cmdarg.from_version, cmdarg.to_version, cmdarg.verbose)
+                proc.stdin.write(new_line)
+                if not new_line.endswith('\n'):
+                    proc.stdin.write('\n')
+                proc.stdin.flush()
+        except OSError as exc:
+            # The line being forwarded and everything exabgp sends after it are dropped,
+            # and this thread is the only place which knows the bridge stopped relaying.
+            sys.stderr.write(f'stopped forwarding to {cmdarg.exec_cmd[0]}: {exc}\n')
+            sys.stderr.flush()
+        finally:
+            # The child is gone, which is why we are closing its stdin.
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+
+    stdin_thread = threading.Thread(target=stdin_handler, daemon=True)
+    stdin_thread.start()
+
+    # Main thread: read from proc.stdout, forward transform, write to sys.stdout
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            # Forward transform: OLD script commands -> NEW format for ExaBGP
+            new_line, _ = migrate_api_line(line, cmdarg.from_version, cmdarg.to_version, cmdarg.verbose)
+            sys.stdout.write(new_line)
+            if not new_line.endswith('\n'):
+                sys.stdout.write('\n')
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        proc.terminate()
+        return 130
+
+    proc.wait()
+    if stopping.is_set():
+        return 128 + signal.SIGTERM
+    stdin_thread.join(timeout=1.0)
+    return proc.returncode or 0
+
+
 def cmdline_api(cmdarg: argparse.Namespace) -> int:
     """Handle api subcommand - acts as a bridge for API commands/JSON.
 
@@ -705,68 +798,9 @@ def cmdline_api(cmdarg: argparse.Namespace) -> int:
        - stdin (ExaBGP -> script): NEW JSON -> OLD JSON (reverse transform)
        - stdout (script -> ExaBGP): OLD commands -> NEW commands (forward transform)
     """
-    import subprocess
-    import threading
-
     # Exec mode: run command with bidirectional transformation
     if cmdarg.exec_cmd:
-        try:
-            proc = subprocess.Popen(
-                cmdarg.exec_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=sys.stderr,
-                text=True,
-                bufsize=1,  # Line buffered
-            )
-        except FileNotFoundError:
-            sys.stderr.write(f'Error: command not found: {cmdarg.exec_cmd[0]}\n')
-            return 1
-        except PermissionError:
-            sys.stderr.write(f'Error: permission denied: {cmdarg.exec_cmd[0]}\n')
-            return 1
-
-        # Thread to handle stdin: read from sys.stdin, reverse transform, write to proc.stdin
-        def stdin_handler() -> None:
-            assert proc.stdin is not None
-            try:
-                for line in sys.stdin:
-                    # Reverse transform: NEW ExaBGP JSON -> OLD format for script
-                    new_line, _ = reverse_migrate_api_line(line, cmdarg.from_version, cmdarg.to_version, cmdarg.verbose)
-                    proc.stdin.write(new_line)
-                    if not new_line.endswith('\n'):
-                        proc.stdin.write('\n')
-                    proc.stdin.flush()
-            except OSError as exc:
-                # The line being forwarded and everything exabgp sends after it are dropped,
-                # and this thread is the only place which knows the bridge stopped relaying.
-                sys.stderr.write(f'stopped forwarding to {cmdarg.exec_cmd[0]}: {exc}\n')
-                sys.stderr.flush()
-            finally:
-                # The child is gone, which is why we are closing its stdin.
-                with contextlib.suppress(OSError):
-                    proc.stdin.close()
-
-        stdin_thread = threading.Thread(target=stdin_handler, daemon=True)
-        stdin_thread.start()
-
-        # Main thread: read from proc.stdout, forward transform, write to sys.stdout
-        try:
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                # Forward transform: OLD script commands -> NEW format for ExaBGP
-                new_line, _ = migrate_api_line(line, cmdarg.from_version, cmdarg.to_version, cmdarg.verbose)
-                sys.stdout.write(new_line)
-                if not new_line.endswith('\n'):
-                    sys.stdout.write('\n')
-                sys.stdout.flush()
-        except KeyboardInterrupt:
-            proc.terminate()
-            return 130
-
-        proc.wait()
-        stdin_thread.join(timeout=1.0)
-        return proc.returncode or 0
+        return _exec_bridge(cmdarg)
 
     # Read from stdin or argument
     if cmdarg.input:
