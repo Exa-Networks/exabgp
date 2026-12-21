@@ -89,7 +89,9 @@ class blocklistThread(object):
             result = urllib.parse.urlparse(url)
         except ValueError:
             raise ValueError('{} is not a valid url'.format(url))
-        if not all([result.scheme, result.netloc]):
+        # a file on this machine has a path and no host
+        location = result.netloc or (result.scheme == 'file' and result.path)
+        if not all([result.scheme, location]):
             raise ValueError('{} is not a valid url'.format(url))
         self._prefixes = []
         self._valid = False
@@ -114,6 +116,19 @@ class blocklistThread(object):
         self._valid = True
         return self._prefixes
 
+    def readPrefixes(self, r):
+        prefixes = []
+        for line in r.iter_lines():
+            try:
+                linePrefix = lineFilter(line.decode('utf-8'))
+                if linePrefix:
+                    netPrefix = ipaddress.ip_network(linePrefix, strict=False)
+                    prefixes.append(netPrefix.compressed)
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
+        return prefixes
+
     def run(self):
         backoff = 0
         while True:
@@ -127,22 +142,22 @@ class blocklistThread(object):
                 backoff = backoff + 1
                 refresh = min(self._refresh, backoff * 600)
             else:
-                backoff = 0
-                for line in r.iter_lines():
-                    try:
-                        linePrefix = lineFilter(line.decode('utf-8'))
-                        if linePrefix:
-                            netPrefix = ipaddress.ip_network(linePrefix, strict=False)
-                            newPrefixesList.append(netPrefix.compressed)
-                    except Exception:
-                        traceback.print_exc(file=sys.stderr)
-                        sys.stderr.flush()
+                try:
+                    newPrefixesList = self.readPrefixes(r)
+                    backoff = 0
+                except Exception:
+                    # cut short: half a list would withdraw the other half, so keep the last one
+                    traceback.print_exc(file=sys.stderr)
+                    sys.stderr.flush()
+                    newPrefixesList = self._prefixes
+                    backoff = backoff + 1
+                    refresh = min(self._refresh, backoff * 600)
             self._prefixes = newPrefixesList.copy()
             self._valid = True
             newPrefixesList = None
             r = None
             # We add in a little jitter to assist source site load
-            time.sleep(refresh + random.randint(-300, 300))
+            time.sleep(max(60, refresh + random.randint(-300, 300)))
 
 
 class responseThread(object):
