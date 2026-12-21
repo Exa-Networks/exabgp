@@ -809,6 +809,8 @@ def _encode(command: str, components: list[int], parts: list[str]) -> tuple[byte
             command += '4'
         elif components[0] > _SIZE['H'] or parts[0][-1] == 'L':
             command += '-as4'
+    if command not in _ENCODE:
+        raise ValueError(f'invalid extended community {command}, it takes no value')
     encoding = _ENCODE[command]
     if len(components) != len(encoding):
         raise ValueError(f'invalid extended community {command}, expecting {len(components)} fields')
@@ -1132,6 +1134,8 @@ WITHDRAW = Flag('withdraw', InternalWithdraw, 'start with the route withdrawn')
 SRGB_MAX = pow(2, 24)  # an SRGB base and range are three octets each
 LABEL_INDEX_MAX = pow(2, 32)
 SRV6_STRUCTURE_FIELDS = 6  # LBL, LNL, FL, AL, transposition length and offset
+SRV6_BEHAVIOR_MAX = 0xFFFF  # RFC 9252 3.1: the endpoint behavior is two octets
+SRV6_LENGTH_MAX = 0xFF  # RFC 9252 3.2.1: each length of the SID structure is one octet
 # the legacy parser looped until it met a closing bracket, forever when there was none
 MAX_PREFIX_SID_WORDS = 1024
 
@@ -1254,8 +1258,11 @@ class PrefixSidSrv6Type(Type[Any]):
         return PrefixSid([Srv6L2Service(subtlvs=information)])
 
     @staticmethod
-    def _number(word: str) -> int:
-        return decimal_or_hexadecimal(word)
+    def _number(word: str, what: str, maximum: int) -> int:
+        number = decimal_or_hexadecimal(word)
+        if number > maximum:
+            raise ValueError(f"'{word}' is not a valid {what}, the largest is {maximum}")
+        return number
 
     def _behavior(self, words: Words) -> tuple[int, list[Any]]:
         from exabgp.bgp.message.update.attribute.sr.srv6.sidstructure import Srv6SidStructure
@@ -1263,7 +1270,7 @@ class PrefixSidSrv6Type(Type[Any]):
         word = words.word()
         if word == ')':
             return 0xFFFF, []
-        behavior = self._number(word)
+        behavior = self._number(word, 'SRv6 endpoint behavior', SRV6_BEHAVIOR_MAX)
         word = words.word()
         structures: list[Any] = []
         if word == '[':
@@ -1271,7 +1278,7 @@ class PrefixSidSrv6Type(Type[Any]):
             for index in range(SRV6_STRUCTURE_FIELDS):
                 if index:
                     words.expect(',')
-                fields.append(self._number(words.word()))
+                fields.append(self._number(words.word(), 'SRv6 SID structure length', SRV6_LENGTH_MAX))
             words.expect(']')
             structures.append(Srv6SidStructure.make_sid_structure(*fields))
             word = words.word()

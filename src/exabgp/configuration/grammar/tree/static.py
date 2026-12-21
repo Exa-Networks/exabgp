@@ -512,8 +512,11 @@ def split(route: Route) -> Iterator[Route]:
         yield route
         return
     nlri: Any = route.nlri
-    # the code is the class: only InternalSplit is stored under INTERNAL_SPLIT
-    cut = cast(InternalSplit, route.attributes[Attribute.CODE.INTERNAL_SPLIT]).value
+    given = route.attributes[Attribute.CODE.INTERNAL_SPLIT]
+    if given.GENERIC:
+        # `attribute [ 0xfffd ... ]` stores its bytes under the code `split` uses
+        raise ValueError(f'attribute 0x{given.ID:x} is not an attribute code, exabgp keeps it for split')
+    cut = cast(InternalSplit, given).value
     if cut < nlri.cidr.mask and READING_COMMAND.get():
         # 4.2 and 5.0 sent the prefix itself, and a helper written for them may rely on it
         log.warning(lazymsg('api.split.ignored route={route} split=/{cut}', route=nlri, cut=cut), 'configuration')

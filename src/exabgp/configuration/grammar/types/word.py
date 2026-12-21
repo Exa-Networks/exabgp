@@ -93,6 +93,10 @@ class Word[T](Type[T]):
             return self._convert(word)
         except ValueError as exc:
             raise ConfigError(where, str(exc), expected=self._choices or [self._hint]) from None
+        except OSError:
+            # inet_pton says an address is illegal with an OSError, which no caller takes for a bad value
+            message = f"'{word}' is not a valid {self.name}"
+            raise ConfigError(where, message, expected=self._choices or [self._hint]) from None
 
     def render(self, value: T) -> list[WordOrSyntax]:
         return list(self._render(value))

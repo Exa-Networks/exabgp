@@ -12,6 +12,7 @@ License: 3-clause BSD. (See the COPYRIGHT file)
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -297,7 +298,11 @@ def _rate_limit(words: Words) -> ExtendedCommunities:
     if words.peek() in ('bytes', 'packets'):
         unit = words.word()
     if unit == 'packets':
-        return ExtendedCommunities().add(TrafficRatePackets.make_traffic_rate_packets(ASN(0), speed))
+        try:
+            return ExtendedCommunities().add(TrafficRatePackets.make_traffic_rate_packets(ASN(0), speed))
+        except (OverflowError, struct.error):
+            # the rate is a 32 bit float on the wire, RFC 8955 7.2
+            raise ValueError(f'a rate of {speed} packets is more than a 32 bit float holds') from None
     if speed < RATE_LIMIT_BPS_MIN and speed != 0:
         log.warning(
             lazymsg('flow.rate_limit.warning reason=too_low min_bps={m}', m=RATE_LIMIT_BPS_MIN), 'configuration'
