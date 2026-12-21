@@ -291,6 +291,15 @@ class IPrefix4(IComponent, IPrefix, FlowIPv4):
         """
         self._packed = packed
 
+    # Built through __init__, for the reason IOperation gives. The octets are not changed.
+    def __copy__(self) -> Self:
+        return type(self)(self._packed)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Self:
+        new = self.__copy__()
+        memo[id(self)] = new
+        return new
+
     @property
     def cidr(self) -> CIDR:
         """CIDR - unpacked from wire bytes on demand."""
@@ -395,6 +404,15 @@ class IPrefix6(IComponent, IPrefix, FlowIPv6):
         """
         self._packed = packed
         self._offset = offset
+
+    # Built through __init__, for the reason IOperation gives. The octets are not changed.
+    def __copy__(self) -> Self:
+        return type(self)(self._packed, self._offset)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Self:
+        new = self.__copy__()
+        memo[id(self)] = new
+        return new
 
     @property
     def cidr(self) -> CIDR:

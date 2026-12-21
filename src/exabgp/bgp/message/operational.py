@@ -27,7 +27,7 @@ License: 3-clause BSD. (See the COPYRIGHT file)
 from __future__ import annotations
 
 from struct import pack, unpack
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar
 
 from exabgp.bgp.message.message import Message
 from exabgp.bgp.message.notification import Notify
@@ -125,6 +125,15 @@ class Operational(Message):
         if len(packed) < self.FIXED_SIZE:
             raise ValueError(f'an operational message needs {self.FIXED_SIZE} octets, got {len(packed)}')
         self._packed = packed
+
+    # A message is not changed once built, so a copy is the message itself, as it is for an
+    # attribute: copy's generic path calls the class with no argument, which a compiled
+    # class refuses (plan/wip-mypyc.md), and a neighbor holds the ones it has to send.
+    def __copy__(self) -> Self:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Self:
+        return self
 
     @staticmethod
     def pack_operational(what: int, payload: Buffer) -> bytes:

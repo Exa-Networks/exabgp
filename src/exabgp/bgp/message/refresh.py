@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from struct import pack, unpack
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from exabgp.util.intvalue import IntValue
 from exabgp.util.types import Buffer
@@ -60,6 +60,15 @@ class RouteRefresh(Message):
         if len(packed) != self.FIXED_SIZE:
             raise ValueError(f'RouteRefresh requires exactly {self.FIXED_SIZE} bytes, got {len(packed)}')
         self._packed = packed
+
+    # A message is not changed once built, so a copy is the message itself, as it is for an
+    # attribute: copy's generic path calls the class with no argument, which a compiled
+    # class refuses (plan/wip-mypyc.md), and a neighbor holds the ones it has to send.
+    def __copy__(self) -> Self:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Self:
+        return self
 
     @classmethod
     def make_route_refresh(cls, afi: AFI | int, safi: SAFI | int, reserved: int = 0) -> RouteRefresh:
