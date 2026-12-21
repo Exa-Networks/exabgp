@@ -23,6 +23,13 @@ from typing import Any
 from exabgp.cli.colors import Colors
 from exabgp.util.isolated import isolated
 
+# between the sides of the boxes the errors are written in
+BOX_WIDTH = 56
+# how long a command is given to be answered, in seconds
+ANSWER_TIMEOUT = 5.0
+# the pings which tell that a command which timed out has been dealt with, see _settle()
+SETTLING_PINGS = 2
+
 
 def _rejection_reason(line: str) -> str:
     """Why the daemon turned the connection down: `error: <why>`, or {"error": "<why>"} for API 6."""
@@ -35,28 +42,38 @@ def _rejection_reason(line: str) -> str:
         return line
 
 
+class ConnectionRefusedByDaemon(Exception):
+    """The daemon closed the connection before it was sent anything."""
+
+
+class ConnectionClosedByDaemon(Exception):
+    """The daemon closed the connection rather than answer."""
+
+
+def _box(title: str, *lines: str) -> None:
+    """Say why the CLI can not go on, in a box on stderr."""
+    border = '═' * BOX_WIDTH
+    sys.stderr.write(f'\n╔{border}╗\n║  {title:<{BOX_WIDTH - 2}}║\n╠{border}╣\n')
+    for line in lines:
+        sys.stderr.write(f'║  {line:<{BOX_WIDTH - 2}}║\n')
+    sys.stderr.write(f'╚{border}╝\n\n')
+    sys.stderr.flush()
+
+
+def _box_text(text: object) -> str:
+    """A text which is not ours, for a line of the box: it always had a blank after it."""
+    return f'{text!s:<{BOX_WIDTH - 2}} '
+
+
 def _uncommunicative(exc: Exception) -> None:
     """The first exchange with the daemon failed: said, in a box on stderr, and exit 1."""
-    sys.stderr.write('\n')
-    sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
-    sys.stderr.write('║  ERROR: Failed to communicate with ExaBGP daemon       ║\n')
-    sys.stderr.write('╠════════════════════════════════════════════════════════╣\n')
-    sys.stderr.write(f'║  {exc!s:<54} ║\n')
-    sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
-    sys.stderr.write('\n')
-    sys.stderr.flush()
+    _box('ERROR: Failed to communicate with ExaBGP daemon', _box_text(exc))
     sys.exit(1)
 
 
 def _attempt_failed(exc: Exception) -> None:
     sys.stderr.write(f' ✗ Failed: {exc}\n')
     sys.stderr.flush()
-
-
-# how long a command is given to be answered, in seconds
-ANSWER_TIMEOUT = 5.0
-# the pings which tell that a command which timed out has been dealt with, see _settle()
-SETTLING_PINGS = 2
 
 
 class PersistentSocketConnection:
@@ -137,138 +154,110 @@ class PersistentSocketConnection:
 
     def _initial_ping(self) -> None:
         """Send initial synchronous ping to get daemon UUID before starting background threads"""
-        assert self.socket is not None, 'Socket must be connected before ping'
         with isolated(_uncommunicative):
             try:
-                # Send ping (v6 API format)
-                ping_cmd = f'session ping {self.client_uuid} {self.client_start_time}\n'
-                try:
-                    self.socket.sendall(ping_cmd.encode('utf-8'))
-                except (BrokenPipeError, ConnectionResetError):
-                    # Connection rejected before we could send
-                    sys.stderr.write('\n')
-                    sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
-                    sys.stderr.write('║  ERROR: Connection rejected by daemon                  ║\n')
-                    sys.stderr.write('╠════════════════════════════════════════════════════════╣\n')
-                    sys.stderr.write('║  The ExaBGP daemon closed the connection.              ║\n')
-                    sys.stderr.write('║  Please check if ExaBGP is running properly.           ║\n')
-                    sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
-                    sys.stderr.write('\n')
-                    sys.stderr.flush()
-                    sys.exit(1)
-
-                # Read response synchronously
-                response_buffer = ''
-                while True:
-                    data = self.socket.recv(4096)
-                    if not data:
-                        # Connection closed by daemon
-                        sys.stderr.write('\n')
-                        sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
-                        sys.stderr.write('║  ERROR: Connection closed by daemon                    ║\n')
-                        sys.stderr.write('╠════════════════════════════════════════════════════════╣\n')
-                        sys.stderr.write('║  The ExaBGP daemon closed the connection unexpectedly. ║\n')
-                        sys.stderr.write('║  Please check if ExaBGP is running properly.           ║\n')
-                        sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
-                        sys.stderr.write('\n')
-                        sys.stderr.flush()
-                        sys.exit(1)
-
-                    response_buffer += data.decode('utf-8')
-
-                    # Check if we have complete response (pong + done OR error + done)
-                    if '\ndone\n' in response_buffer or response_buffer.endswith('done\n'):
-                        break
-
-                # Check for immediate rejection (error response from daemon)
-                if response_buffer.startswith(('error:', '{"error": ')):
-                    # Extract and display the error message from daemon: text, or JSON for API 6
-                    error_msg = _rejection_reason(response_buffer.split('\n')[0])
-                    sys.stderr.write('\n')
-                    sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
-                    sys.stderr.write('║  ERROR: Connection rejected by daemon                  ║\n')
-                    sys.stderr.write('╠════════════════════════════════════════════════════════╣\n')
-                    sys.stderr.write(f'║  {error_msg:<54} ║\n')
-                    sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
-                    sys.stderr.write('\n')
-                    sys.stderr.flush()
-                    sys.exit(1)
-
-                # Parse response (handle both JSON and text formats)
-                lines = response_buffer.split('\n')
-                uuid_found = False
-                is_active = True
-
-                for line in lines:
-                    line = line.strip()
-                    if not line or line == 'done':
-                        continue
-
-                    # Try JSON format first
-                    if line.startswith('{'):
-                        # The daemon answers a ping in JSON or in text, and the reply may carry
-                        # other lines. A line which opens with a brace and does not parse is
-                        # neither form of pong, so the search simply moves on to the next line.
-                        # The break stays outside the suppress: mypyc cannot compile a break
-                        # inside the try/finally a with statement becomes.
-                        parsed: Any = None
-                        with contextlib.suppress(json.JSONDecodeError, ValueError):
-                            parsed = json.loads(line)
-                        if isinstance(parsed, dict) and 'pong' in parsed:
-                            self.daemon_uuid = parsed['pong']
-                            is_active = parsed.get('active', True)
-                            uuid_found = True
-                            break
-
-                    # Try text format
-                    if line.startswith('pong '):
-                        parts = line.split()
-                        if len(parts) >= 2:
-                            self.daemon_uuid = parts[1]
-                            uuid_found = True
-
-                            # Check if we're active
-                            if len(parts) >= 3 and parts[2].startswith('active='):
-                                is_active = parts[2].split('=')[1].lower() == 'true'
-                            break
-
-                if uuid_found:
-                    if not is_active:
-                        # Connection established but marked as not active
-                        sys.stderr.write('\n')
-                        sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
-                        sys.stderr.write('║  ERROR: Connection not active                          ║\n')
-                        sys.stderr.write('╠════════════════════════════════════════════════════════╣\n')
-                        sys.stderr.write('║  The daemon rejected this CLI session.                 ║\n')
-                        sys.stderr.write('║  Please check daemon logs for details.                 ║\n')
-                        sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
-                        sys.stderr.write('\n')
-                        sys.stderr.flush()
-                        sys.exit(1)
-
-                    # Print connection message BEFORE returning (so it appears before banner)
-                    sys.stderr.write(f'✓ Connected to ExaBGP daemon (UUID: {self.daemon_uuid})\n')
-                    sys.stderr.flush()
-
-                # Switch to non-blocking for background threads
-                self.socket.settimeout(0.1)
-
-            except TimeoutError:
-                sys.stderr.write('\n')
-                sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
-                sys.stderr.write('║  ERROR: Connection timeout                             ║\n')
-                sys.stderr.write('╠════════════════════════════════════════════════════════╣\n')
-                sys.stderr.write('║  ExaBGP daemon is not responding to commands.          ║\n')
-                sys.stderr.write('║                                                        ║\n')
-                sys.stderr.write('║  Possible causes:                                      ║\n')
-                sys.stderr.write('║    • The daemon is busy or overloaded                  ║\n')
-                sys.stderr.write('║    • The daemon crashed after accepting connection     ║\n')
-                sys.stderr.write('║                                                        ║\n')
-                sys.stderr.write('║  Please check if ExaBGP is running properly.           ║\n')
-                sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
-                sys.stderr.write('\n')
-                sys.stderr.flush()
+                self._ping_and_wait()
+            except ConnectionRefusedByDaemon:
+                _box(
+                    'ERROR: Connection rejected by daemon',
+                    'The ExaBGP daemon closed the connection.',
+                    'Please check if ExaBGP is running properly.',
+                )
                 sys.exit(1)
+            except ConnectionClosedByDaemon:
+                _box(
+                    'ERROR: Connection closed by daemon',
+                    'The ExaBGP daemon closed the connection unexpectedly.',
+                    'Please check if ExaBGP is running properly.',
+                )
+                sys.exit(1)
+            except TimeoutError:
+                _box(
+                    'ERROR: Connection timeout',
+                    'ExaBGP daemon is not responding to commands.',
+                    '',
+                    'Possible causes:',
+                    '  • The daemon is busy or overloaded',
+                    '  • The daemon crashed after accepting connection',
+                    '',
+                    'Please check if ExaBGP is running properly.',
+                )
+                sys.exit(1)
+
+    def _ping_and_wait(self) -> None:
+        """Ping the daemon over the new connection, and learn its UUID from the pong.
+
+        What could work a moment later is raised, for the caller to try again or not. A daemon
+        which says no would say it again: that is told to the user, and exits.
+        """
+        assert self.socket is not None, 'Socket must be connected before ping'
+        # Send ping (v6 API format)
+        ping_cmd = f'session ping {self.client_uuid} {self.client_start_time}\n'
+        try:
+            self.socket.sendall(ping_cmd.encode('utf-8'))
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            # Connection rejected before we could send
+            raise ConnectionRefusedByDaemon('the daemon closed the connection') from exc
+
+        # Read response synchronously
+        response = ''
+        # Check if we have complete response (pong + done OR error + done)
+        while '\ndone\n' not in response and not response.endswith('done\n'):
+            data = self.socket.recv(4096)
+            if not data:
+                raise ConnectionClosedByDaemon('the daemon closed the connection without an answer')
+            response += data.decode('utf-8')
+
+        # Check for immediate rejection (error response from daemon)
+        if response.startswith(('error:', '{"error": ')):
+            # Extract and display the error message from daemon: text, or JSON for API 6
+            _box('ERROR: Connection rejected by daemon', _box_text(_rejection_reason(response.split('\n')[0])))
+            sys.exit(1)
+
+        self._read_first_pong(response)
+
+        # Switch to non-blocking for background threads
+        self.socket.settimeout(0.1)
+
+    def _read_first_pong(self, response: str) -> None:
+        """Find the pong in the answer (JSON or text), and take the UUID of the daemon from it."""
+        for line in response.split('\n'):
+            line = line.strip()
+            is_active = True
+            # Try JSON format first
+            if line.startswith('{'):
+                # The daemon answers a ping in JSON or in text, and the reply may carry
+                # other lines. A line which opens with a brace and does not parse is
+                # neither form of pong, so the search simply moves on to the next line.
+                parsed: Any = None
+                with contextlib.suppress(json.JSONDecodeError, ValueError):
+                    parsed = json.loads(line)
+                if not isinstance(parsed, dict) or 'pong' not in parsed:
+                    continue
+                self.daemon_uuid = parsed['pong']
+                is_active = parsed.get('active', True)
+            elif line.startswith('pong '):
+                parts = line.split()
+                self.daemon_uuid = parts[1]
+                # Check if we're active
+                if len(parts) >= 3 and parts[2].startswith('active='):
+                    is_active = parts[2].split('=')[1].lower() == 'true'
+            else:
+                continue
+
+            if not is_active:
+                # Connection established but marked as not active
+                _box(
+                    'ERROR: Connection not active',
+                    'The daemon rejected this CLI session.',
+                    'Please check daemon logs for details.',
+                )
+                sys.exit(1)
+
+            # Print connection message BEFORE returning (so it appears before banner)
+            sys.stderr.write(f'✓ Connected to ExaBGP daemon (UUID: {self.daemon_uuid})\n')
+            sys.stderr.flush()
+            return
 
     def _setup_signal_handler(self) -> None:
         """Setup signal handler for graceful shutdown from background threads"""
@@ -340,8 +329,9 @@ class PersistentSocketConnection:
                     # Reconnect
                     self._connect()
 
-                    # Send initial ping to verify connection and get new UUID
-                    self._initial_ping()
+                    # Verify connection and get new UUID. A daemon which is starting takes
+                    # the connection before it can answer: that is an attempt which failed
+                    self._ping_and_wait()
 
                     # Success!
                     sys.stderr.write(' ✓ Reconnected successfully!\n')
@@ -394,16 +384,21 @@ class PersistentSocketConnection:
                     return True
 
                 except SystemExit:
-                    # _initial_ping raised SystemExit with user-friendly error (e.g., another client active)
-                    # Stop all activity before exiting
+                    # The daemon said no, and the user was told (e.g., another client active).
+                    # SystemExit only ends the thread it is raised in, and this is the reader:
+                    # stop all activity, and have the caller stop the main thread
                     self.reconnecting = False
                     self.running = False
-                    raise
+                    return False
 
         # All attempts failed - stop all activity
         self.reconnecting = False
         self.running = False
+        self._gave_up(max_attempts)
+        return False
 
+    @staticmethod
+    def _gave_up(max_attempts: int) -> None:
         sys.stderr.write('\n')
         sys.stderr.write('╔════════════════════════════════════════════════════════╗\n')
         sys.stderr.write('║  ERROR: Could not reconnect to ExaBGP daemon           ║\n')
@@ -415,7 +410,6 @@ class PersistentSocketConnection:
         sys.stderr.write('╚════════════════════════════════════════════════════════╝\n')
         sys.stderr.write('\n')
         sys.stderr.flush()
-        return False
 
     def _resume(self) -> None:
         """The new connection is up: send it the command which waits for an answer, if any.
