@@ -55,7 +55,9 @@ class Port(Resource):
         """Ensure port data is loaded (lazy initialization)."""
         if not cls._names_loaded:
             cls.names = _load_port_data()
-            cls.codes = {name: port for port, name in cls.names.items()}
+            # keyed as Resource._value looks a name up: the registry has names with an uppercase
+            # letter or a '_', and none two of which become the same once written this way
+            cls.codes = {name.lower().replace('_', '-'): port for port, name in cls.names.items()}
             cls._names_loaded = True
 
     def __str__(self) -> str:
