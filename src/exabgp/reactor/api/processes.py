@@ -238,6 +238,9 @@ class Processes:
         self._decoder: dict[str, codecs.IncrementalDecoder] = {}
         self._configuration: dict[str, dict[str, Any]] = {}
         self._restart: dict[str, bool] = {}
+        # the section each running helper was started with: a plain reload replaces the one in
+        # _configuration and leaves the helper as it is
+        self._started: dict[str, dict[str, Any]] = {}
 
         self.respawn_number: int = 5 if getenv().api.respawn else 0
         self.terminate_on_error: bool = getenv().api.terminate
@@ -398,6 +401,7 @@ class Processes:
 
         self._buffer.pop(process_name, None)
         self._decoder.pop(process_name, None)
+        self._started.pop(process_name, None)
         self._pipe_full_since.pop(process_name, None)
         self._write_queue.pop(process_name, None)
         clear_group(process_name)
@@ -712,6 +716,7 @@ class Processes:
                 self._ack[process] = configuration.get('ack', self._default_ack)
 
                 self._spawn(process, run, self._child_environment(process, configuration))
+                self._started[process] = dict(configuration)
                 # it runs, whatever became of the one before it: a reload may start again a helper
                 # which had ended, and a peer which starts is stopped while a helper is broken
                 if process in self._ended:
@@ -740,12 +745,12 @@ class Processes:
         # later reload is a new one, to be started
         self._restart = {process: again for process, again in self._restart.items() if process in configuration}
 
-        # Identify which processes need restart (compare before updating self._configuration)
+        # Identify which processes need restart (against what each was started with)
         processes_to_restart = set()
         if restart:
             for process, settings in configuration.items():
                 if process in self._process:
-                    if self._configuration.get(process, {}) != settings:
+                    if self._started.get(process, self._configuration.get(process, {})) != settings:
                         log.debug(lazymsg('process.config.changed process={p} action=restart', p=process), 'processes')
                         self._queue_exit(process)
                         processes_to_restart.add(process)
