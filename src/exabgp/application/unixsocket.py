@@ -449,6 +449,19 @@ def unix_socket(root: str, socketname: str = 'exabgp') -> list[str]:
     return locations
 
 
+def socket_file(location: str, socketname: str = 'exabgp') -> str:
+    """The socket to connect to in the location unix_socket() found.
+
+    The one exabgp_api_socketpath names can have any name, and is what the daemon bound.
+    """
+    explicit_path = os.environ.get('exabgp_api_socketpath', '')
+    if explicit_path and location == os.path.dirname(explicit_path) + '/':
+        with contextlib.suppress(OSError):
+            if stat.S_ISSOCK(os.stat(explicit_path).st_mode):
+                return explicit_path
+    return f'{location}{socketname}.sock'
+
+
 def env(app: str, section: str, name: str, default: str) -> str:
     """Get environment variable with fallback."""
     r = os.environ.get(f'{app}.{section}.{name}', None)

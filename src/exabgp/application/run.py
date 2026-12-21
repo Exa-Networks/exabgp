@@ -15,7 +15,7 @@ from typing import ClassVar
 
 from exabgp.application.pipe import check_fifo, named_pipe
 from exabgp.application.shortcuts import CommandShortcuts
-from exabgp.application.unixsocket import unix_socket
+from exabgp.application.unixsocket import socket_file, unix_socket
 from exabgp.environment import ROOT, getenv
 from exabgp.reactor.api.response.answer import Answer
 from exabgp.reactor.network.error import error
@@ -389,7 +389,7 @@ def cmdline_socket(socketname: str, sending: str, exit_on_completion: bool = Tru
             sys.exit(1)
         raise RuntimeError('Socket not found')
 
-    socket_path = sockets[0] + socketname + '.sock'
+    socket_path = socket_file(sockets[0], socketname)
     if not os.path.exists(socket_path):
         sys.stdout.write(f'could not find Unix socket to connect to ExaBGP: {socket_path}\n')
         sys.stdout.flush()
