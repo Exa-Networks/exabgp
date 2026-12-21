@@ -378,6 +378,38 @@ def _migrate_several_neighbors(command: str) -> str | None:
     return f'peer [ {match.group("first")}{others} ] {match.group("rest")}'
 
 
+# the actions API 6 names before the neighbor they are for
+NEIGHBOR_LAST = re.compile(
+    rf'^neighbor\s+(?P<selector>{_ONE_NEIGHBOR}(?:\s*,\s*neighbor\s+{_ONE_NEIGHBOR})*)'
+    r'\s+(?P<action>flush|clear|delete)(?P<rest>\s.*)?$'
+)
+
+
+def _migrate_neighbor_last(command: str) -> str | None:
+    """`neighbor <ip> flush|clear|delete ...` as API 6 has it, None if it is not one of them.
+
+    `rib flush` and `rib clear` take the address of one neighbor and nothing else. A selector
+    with more in it has no equal form: the command is returned as it is, as leaving the rest
+    of the selector out would flush, or clear, the routes of other neighbors.
+    """
+    match = NEIGHBOR_LAST.match(command)
+    if not match:
+        return None
+    selector = re.sub(r'\s*,\s*neighbor\s+', ', ', match.group('selector'))
+    if match.group('action') == 'delete':
+        return f'peer delete [ {selector} ]' if ',' in selector else f'peer delete {selector}'
+
+    words = (match.group('rest') or '').split()
+    if len(selector.split()) != 1 or words[:1] != ['adj-rib']:
+        return command
+    # `*` is every neighbor, which is what naming none means
+    address = '' if selector == '*' else f' {selector}'
+    if match.group('action') == 'clear':
+        # with no direction it is the adj-rib-out
+        return f'rib clear {"in" if "in" in words else "out"}{address}'
+    return f'rib flush out{address}' if words[1:2] == ['out'] else command
+
+
 def migrate_api_command(command: str, from_version: str, to_version: str) -> tuple[str, list[str]]:
     """Migrate a single API command between versions.
 
@@ -405,6 +437,12 @@ def migrate_api_command(command: str, from_version: str, to_version: str) -> tup
     elif result.startswith('withdraw ') and not result.startswith('peer '):
         result = 'peer * ' + result
         changes.append("Added 'peer *' prefix to withdraw command")
+
+    neighbor_last = _migrate_neighbor_last(result)
+    if neighbor_last is not None:
+        if neighbor_last != result:
+            changes.append(f"Changed '{result}' to '{neighbor_last}'")
+        return neighbor_last, changes
 
     several = _migrate_several_neighbors(result)
     if several is not None:

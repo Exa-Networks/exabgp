@@ -12,6 +12,7 @@ import pytest
 
 from exabgp.application.migrate import migrate_api_command
 from exabgp.configuration.configuration import Configuration
+from exabgp.reactor.api.command.rib import _named_address, clear_adj_rib, flush_adj_rib_out
 from exabgp.reactor.api.dispatch.v4 import V4_SIMPLE_TRANSLATIONS
 from exabgp.reactor.api.dispatch.version import API_V4, API_V6, dispatch_for
 from exabgp.reactor.api.tokeniser import formated
@@ -30,10 +31,16 @@ def understood(command: str, version: int) -> tuple[str, list[str]]:
     reactor = MagicMock()
     reactor.configuration = configuration
     reactor.peers.return_value = list(configuration.neighbors)
-    handler, peers, _ = dispatch_for(version, formated(command), reactor, 'service')
+    reactor.established_peers.return_value = set(configuration.neighbors)
+    handler, peers, rest = dispatch_for(version, formated(command), reactor, 'service')
     # API 6 has one handler for what it announces, where API 4 has one a kind
     name = handler.__name__.removeprefix('v6_').removesuffix('_route')
-    return name, sorted(peer.split()[1] for peer in peers)
+    named = sorted(peer.split()[1] for peer in peers)
+    if handler in (flush_adj_rib_out, clear_adj_rib):
+        # API 6 has the neighbor of these after the direction, and the handler looks for it there
+        direction, address = 'in' if 'in' in rest.split() else 'out', _named_address(rest.split())
+        return f'{name} {direction}', [peer for peer in named if address in ('', peer)]
+    return name, named
 
 
 @pytest.mark.parametrize(
@@ -60,6 +67,14 @@ def understood(command: str, version: int) -> tuple[str, list[str]]:
         f'neighbor 10.0.0.1 , neighbor 10.0.0.2,neighbor 10.0.0.3 withdraw {ROUTE}',
         f'neighbor 10.0.0.1 peer-as 65001, neighbor 10.0.0.3 local-as 65000 peer-as 65003 announce {ROUTE}',
         'neighbor 10.0.0.1, neighbor 10.0.0.3 teardown 6',
+        'neighbor 10.0.0.1 flush adj-rib out',
+        'neighbor * flush adj-rib out',
+        'neighbor 10.0.0.1 clear adj-rib in',
+        'neighbor 10.0.0.1 clear adj-rib out',
+        'neighbor 10.0.0.1 clear adj-rib',
+        'neighbor * clear adj-rib in',
+        'neighbor 10.0.0.1 delete',
+        'neighbor 10.0.0.1 peer-as 65001 delete',
     ],
 )
 def test_a_migrated_command_does_the_same(command: str) -> None:
@@ -73,6 +88,26 @@ def test_the_neighbors_of_a_command_become_one_selector() -> None:
         f'neighbor 10.0.0.1 peer-as 65001, neighbor 10.0.0.3 announce {ROUTE}', '4', 'main'
     )
     assert migrated == f'peer [ 10.0.0.1 peer-as 65001, 10.0.0.3 ] announce {ROUTE}'
+
+
+def test_every_neighbor_a_delete_names_is_kept() -> None:
+    migrated, _ = migrate_api_command('neighbor 10.0.0.1 peer-as 65001, neighbor 10.0.0.3 delete', '4', 'main')
+    assert migrated == 'peer delete [ 10.0.0.1 peer-as 65001, 10.0.0.3 ]'
+    assert understood(migrated, API_V6) == ('peer_delete', ['10.0.0.1', '10.0.0.3'])
+
+
+@pytest.mark.parametrize(
+    'command',
+    [
+        'neighbor 10.0.0.1 peer-as 65001 flush adj-rib out',
+        'neighbor 10.0.0.1 peer-as 65001 clear adj-rib in',
+        'neighbor 10.0.0.1, neighbor 10.0.0.3 flush adj-rib out',
+        'neighbor 10.0.0.1, neighbor 10.0.0.3 clear adj-rib',
+    ],
+)
+def test_a_command_with_no_equal_in_api_6_is_left_alone(command: str) -> None:
+    # `rib flush` and `rib clear` take one address: rewritten, it would reach other neighbors
+    assert migrate_api_command(command, '4', 'main') == (command, [])
 
 
 @pytest.mark.parametrize('command', ['peer * announce eor', 'daemon shutdown', '# a comment', 'nonsense'])
