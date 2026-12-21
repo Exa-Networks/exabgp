@@ -83,3 +83,21 @@ def test_a_vpn_route_with_only_a_next_hop_of_octets_is_refused(daemon: Daemon) -
     assert lines[-1] == 'error', lines
     assert 'needs a next-hop' in lines[0]
     assert daemon.announced(FIRST) == []
+
+
+# ================================================================================ AS_PATH
+
+AS_PATH = 'attribute [ 0x02 0x40 0x02010000fde8 ]'
+AS_PATH_OCTETS = bytes.fromhex('400206 02010000fde8')
+
+
+def test_a_configured_route_with_an_as_path_of_octets_is_sent() -> None:
+    neighbor = configured(f'static {{ route 10.0.0.0/24 next-hop 192.0.2.2 {AS_PATH}; }}')
+    (message,) = sent(neighbor)
+    assert message.count(AS_PATH_OCTETS) == 1
+
+
+def test_an_api_route_with_an_as_path_of_octets_is_sent(daemon: Daemon) -> None:
+    assert daemon.send(f'peer * announce route 10.0.0.0/24 next-hop 1.2.3.4 {AS_PATH}') == ['done']
+    (message,) = sent(daemon.neighbor(FIRST))
+    assert message.count(AS_PATH_OCTETS) == 1

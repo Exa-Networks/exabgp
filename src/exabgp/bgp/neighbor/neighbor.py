@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter, deque
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from exabgp.bgp.message import Message
 from exabgp.bgp.message.open.capability import AddPath
@@ -473,9 +473,10 @@ class Neighbor:
             return ''
         if session.in_confederation(session.peer_as):
             return ''
-        if Attribute.CODE.AS_PATH not in route.attributes:
+        # none, or one written as octets: those are sent as written, whatever they hold
+        as_path = route.attributes.parsed(ASPath)
+        if as_path is None:
             return ''
-        as_path = cast(ASPath, route.attributes[Attribute.CODE.AS_PATH])
         ours = session.open_asn()
         segments = as_path.aspath
         if segments and segments[0].ID == SEQUENCE.ID and len(segments[0]) and segments[0][0] == ours:
