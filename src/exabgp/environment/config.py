@@ -27,6 +27,43 @@ class EnvironmentValueError(ValueError):
     """
 
 
+def _one_line(exc: Exception) -> str:
+    """The error as one line: configparser puts the file, the line and the text on lines of their own."""
+    return ' '.join(str(exc).split())
+
+
+def _read_env_file() -> ConfigParser.ConfigParser:
+    """The env file, with nothing in it when there is none."""
+    # `key = value  # note`: without the prefixes the note is read as part of the value
+    ini = ConfigParser.ConfigParser(inline_comment_prefixes=('#',))
+    if not os.path.exists(base.ENVFILE):
+        return ini
+    try:
+        ini.read(base.ENVFILE)
+    # what is not text is refused by the codec, before configparser sees it
+    except (ConfigParser.Error, UnicodeDecodeError) as exc:
+        raise EnvironmentValueError(f'can not read the env file {base.ENVFILE}: {_one_line(exc)}') from None
+    return ini
+
+
+def _env_file_value(ini: ConfigParser.ConfigParser, section: str, option: str) -> str | None:
+    """What the env file gives an option, None when it does not name it.
+
+    Only an option which is asked for is interpolated, so a value the environment replaces
+    is never refused.
+    """
+    value: str | None
+    try:
+        value = parsing.unquote(ini.get(section, option, vars=nonedict))
+    except (ConfigParser.NoSectionError, ConfigParser.NoOptionError):
+        value = None
+    except ConfigParser.Error as exc:
+        raise EnvironmentValueError(
+            f'invalid value for {section}.{option} in the env file {base.ENVFILE}: {_one_line(exc)}'
+        ) from None
+    return value
+
+
 # The configuration is read once at start-up, and relies on what a native compiled class
 # does not do: ConfigOption is a generic dataclass used as a descriptor, the sections are
 # walked with dir(), and Environment is a singleton made in __new__. So these stay ordinary
@@ -438,11 +475,7 @@ class Environment:
         env = cls.instance()
         sections = env._sections()
 
-        # Read INI file if exists
-        # `key = value  # note`: without the prefixes the note is read as part of the value
-        ini: ConfigParser.ConfigParser = ConfigParser.ConfigParser(inline_comment_prefixes=('#',))
-        if os.path.exists(base.ENVFILE):
-            ini.read(base.ENVFILE)
+        ini = _read_env_file()
 
         # the options the environment or the env file gave, as `section.option`
         configured: set[str] = set()
@@ -461,10 +494,7 @@ class Environment:
                 elif rep_name in os.environ:
                     conf = os.environ.get(rep_name)
                 else:
-                    try:
-                        conf = parsing.unquote(ini.get(proxy_section, option_name, vars=nonedict))
-                    except (ConfigParser.NoSectionError, ConfigParser.NoOptionError):
-                        conf = None
+                    conf = _env_file_value(ini, proxy_section, option_name)
 
                 if conf is not None:
                     try:
