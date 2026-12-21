@@ -78,6 +78,19 @@ class RIB:
         self.incoming.cache = adj_rib_in
         self.outgoing.cache = adj_rib_out
 
+    @classmethod
+    def replace_outgoing(cls, name: str, outgoing: OutgoingRIB) -> None:
+        """What the cache kept to send under this name, if anything, gives way to these tables.
+
+        The incoming ones stay: they hold the routes a Graceful Restart has waiting for their
+        peer (RFC 4724 4.2), and its Restart Time ends the routes in that table and no other.
+        """
+        cached = cls._cache.get(name)
+        if cached is None:
+            return
+        cached.outgoing = outgoing
+        outgoing.membership = cached.incoming
+
     # A copy has its own tables and is not in the cache: built by __init__, which does not
     # touch the cache, as copy's generic path cannot build a compiled class (plan/wip-mypyc.md)
     def __deepcopy__(self, memo: dict[int, object]) -> Self:

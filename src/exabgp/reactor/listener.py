@@ -37,6 +37,7 @@ from exabgp.reactor.network.tcp import (
 
 # from exabgp.util.coroutine import each
 from exabgp.reactor.peer import Peer
+from exabgp.rib import RIB
 
 # Network port constants
 MAX_PRIVILEGED_PORT: int = 1024  # Highest privileged port number (requires root on Unix)
@@ -493,7 +494,9 @@ class Listener:
         neighbor.session.peer_address = IP.from_string(connection.local)
         if not neighbor.session.router_id:
             neighbor.session.router_id = RouterID(connection.local)
-        # named after the peer, now its addresses are its own
+        # named after the peer, now its addresses are its own. A session it had before left its
+        # tables under that name: it is sent what the range has now, not what it had then
+        RIB.replace_outgoing(neighbor.name(), neighbor.rib.outgoing)
         neighbor.make_rib()
         assert neighbor.session is not template.session, 'a ranged peer must not change its range'
         assert neighbor.rib is not template.rib, 'a ranged peer must not share the RIB of its range'
