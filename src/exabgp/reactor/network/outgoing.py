@@ -98,12 +98,12 @@ class Outgoing(Connection):
             return exc
 
     def establish(self) -> Iterator[bool]:
-        last = time.time() - 2.0
+        last = time.monotonic() - 2.0
 
         while True:
-            notify = time.time() - last > 1.0
+            notify = time.monotonic() - last > 1.0
             if notify:
-                last = time.time()
+                last = time.monotonic()
 
             if notify:
                 log.debug(
@@ -156,15 +156,15 @@ class Outgoing(Connection):
         loop instead of polling with select.poll().
         """
         loop = asyncio.get_event_loop()
-        start_time = time.time()
+        start_time = time.monotonic()
         attempts = 0
-        last = time.time() - 2.0
+        last = time.monotonic() - 2.0
 
-        while time.time() - start_time < timeout and attempts < max_attempts:
+        while time.monotonic() - start_time < timeout and attempts < max_attempts:
             attempts += 1
-            notify = time.time() - last > 1.0
+            notify = time.monotonic() - last > 1.0
             if notify:
-                last = time.time()
+                last = time.monotonic()
                 log.debug(
                     lazymsg(
                         'async.connection.attempt attempt={a} max={m} peer={p} port={pt} elapsed={e:.1f}s',
@@ -172,7 +172,7 @@ class Outgoing(Connection):
                         m=max_attempts,
                         p=self.peer,
                         pt=self.port,
-                        e=time.time() - start_time,
+                        e=time.monotonic() - start_time,
                     ),
                     self.session(),
                 )
@@ -240,7 +240,7 @@ class Outgoing(Connection):
                 continue
 
         # Timeout or max attempts reached - connection failed
-        elapsed = time.time() - start_time
+        elapsed = time.monotonic() - start_time
         log.debug(
             lambda: (
                 f'[ASYNC] connection to {self.peer}:{self.port:d} failed after {attempts:d} attempts ({elapsed:.1f}s elapsed)'
