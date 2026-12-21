@@ -34,6 +34,11 @@ def jitter_factor() -> float:
     return random.uniform(JITTER_LOWEST, JITTER_HIGHEST)
 
 
+# The timers below read time.monotonic(), never time.time(): they measure elapsed time, and the
+# wall clock is moved by NTP or by hand, which held keepalives back or expired the hold timer.
+# Their readings mean nothing outside this process, so none is printed or given to the API.
+
+
 # ================================================================ ReceiveTimer
 # Track the time for keepalive updates
 
@@ -46,7 +51,7 @@ class ReceiveTimer:
 
         self.holdtime = holdtime
         self.last_print = 0
-        self.last_read = int(time.time())
+        self.last_read = int(time.monotonic())
 
         self.code = code
         self.subcode = subcode
@@ -58,7 +63,7 @@ class ReceiveTimer:
             # RFC 4271 8.2.2: a KEEPALIVE restarts the hold timer "if the negotiated
             # HoldTime value is non-zero", and the session remains Established either way
             return True
-        now = int(time.time())
+        now = int(time.monotonic())
         if message is not None:
             self.last_read = now
         elapsed = now - self.last_read
@@ -83,8 +88,8 @@ class SendTimer:
 
         self.keepalive = holdtime.keepalive()
         self.interval_seconds = self._next_interval()
-        self.last_print = int(time.time())
-        self.last_sent = time.time()
+        self.last_print = int(time.monotonic())
+        self.last_sent = time.monotonic()
 
     def _next_interval(self) -> float:
         """The keepalive interval jittered for its next run, never under one second."""
@@ -98,7 +103,7 @@ class SendTimer:
         if not self.keepalive:
             return False
 
-        now = time.time()
+        now = time.monotonic()
         left = self.last_sent + self.interval_seconds - now
 
         if int(now) != self.last_print:
@@ -119,6 +124,6 @@ class SendTimer:
         """
         if not self.keepalive:
             return
-        self.last_sent = time.time()
+        self.last_sent = time.monotonic()
         self.interval_seconds = self._next_interval()
         assert self.interval_seconds >= KEEPALIVE_INTERVAL_MINIMUM_SECONDS, 'never more than one keepalive a second'

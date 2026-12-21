@@ -41,6 +41,8 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     frozen = Clock(EPOCH)
+    # the session timers read the monotonic clock, the connect retry delay the wall clock
+    monkeypatch.setattr(time, 'monotonic', frozen.time)
     monkeypatch.setattr(time, 'time', frozen.time)
     return frozen
 

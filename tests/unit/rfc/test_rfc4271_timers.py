@@ -1,11 +1,11 @@
 """RFC 4271 sections 4.4, 6 and 6.5: what the hold time does once it has been negotiated.
 
-Both timers call `time.time()`, so the tests here replace that function of the time module
+Both timers call `time.monotonic()`, so the tests here replace that function of the time module
 with a clock they move by hand.  Sleeping would make the suite take a minute to assert
 something about one second, and a test which sleeps for "about" a second is a test which
 fails on a loaded machine.  It is the function which is replaced, not the `time` global of
 `exabgp/bgp/timer.py`: the compiled module holds the time module itself and never reads
-its own global, but it does look `time` up on that module at each call.
+its own global, but it does look `monotonic` up on that module at each call.
 
 Section 6.5 has no RFC 2119 keyword in it: it states that the notification is sent, it
 does not say MUST.  The sentence which binds it is in the preamble of section 6, "If no
@@ -40,7 +40,7 @@ EPOCH = 1700000000.0
 
 
 class Clock:
-    """A stand-in for time.time(), holding one instant which the test moves."""
+    """A stand-in for time.monotonic(), holding one instant which the test moves."""
 
     def __init__(self, at: float) -> None:
         self._at = at
@@ -55,7 +55,7 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     frozen = Clock(EPOCH)
-    monkeypatch.setattr(time, 'time', frozen.time)
+    monkeypatch.setattr(time, 'monotonic', frozen.time)
     return frozen
 
 

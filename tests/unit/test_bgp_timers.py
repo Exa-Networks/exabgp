@@ -80,7 +80,7 @@ class TestReceiveTimerInitialization:
         session = Mock(return_value='test-session')
         timer = ReceiveTimer(session, HoldTime(180), 4, 0)
 
-        current_time = int(time.time())
+        current_time = int(time.monotonic())
         assert abs(timer.last_read - current_time) <= 1
 
     def test_receive_timer_init_with_zero_holdtime(self) -> None:
@@ -150,7 +150,7 @@ class TestReceiveTimerElapsedTime:
         timer = ReceiveTimer(session, HoldTime(180), 4, 0)
 
         # Set last_read to known past time
-        timer.last_read = int(time.time()) - 10
+        timer.last_read = int(time.monotonic()) - 10
 
         message = None  # nothing was read
 
@@ -167,7 +167,7 @@ class TestReceiveTimerElapsedTime:
         timer = ReceiveTimer(session, HoldTime(holdtime), 4, 0)
 
         # Set last_read to exactly holdtime + 1 seconds ago
-        timer.last_read = int(time.time()) - (holdtime + 1)
+        timer.last_read = int(time.monotonic()) - (holdtime + 1)
 
         message = None  # nothing was read
 
@@ -187,7 +187,7 @@ class TestSendTimerInitialization:
 
         assert timer.session is session
         assert timer.keepalive == holdtime.keepalive()
-        current_time = int(time.time())
+        current_time = int(time.monotonic())
         assert abs(timer.last_sent - current_time) <= 1
         assert abs(timer.last_print - current_time) <= 1
 
@@ -241,7 +241,7 @@ class TestSendTimerNeedKa:
         timer = SendTimer(session, holdtime)
 
         # Set last_sent to past (beyond keepalive interval)
-        timer.last_sent = int(time.time()) - 2
+        timer.last_sent = int(time.monotonic()) - 2
 
         # Should need keepalive
         assert timer.need_ka() is True
@@ -254,7 +254,7 @@ class TestSendTimerNeedKa:
         timer = SendTimer(session, holdtime)
 
         # Set last_sent to past
-        timer.last_sent = int(time.time()) - 2
+        timer.last_sent = int(time.monotonic()) - 2
         old_last_sent = timer.last_sent
 
         timer.need_ka()
@@ -283,7 +283,7 @@ class TestSendTimerNeedKa:
         assert timer.need_ka() is False
 
         # Set last_sent to past
-        timer.last_sent = int(time.time()) - 2
+        timer.last_sent = int(time.monotonic()) - 2
 
         # Should need keepalive
         assert timer.need_ka() is True
@@ -303,7 +303,7 @@ class TestSendTimerBehavior:
         timer = SendTimer(session, holdtime)
 
         # Simulate time passing
-        timer.last_sent = int(time.time()) - 2
+        timer.last_sent = int(time.monotonic()) - 2
 
         # Should trigger keepalive
         result1 = timer.need_ka()
@@ -348,7 +348,7 @@ class TestReceiveTimerIntegration:
         timer = ReceiveTimer(session, HoldTime(2), 4, 0, 'hold timer expired')
 
         # Simulate no messages for holdtime period
-        timer.last_read = int(time.time()) - 3
+        timer.last_read = int(time.monotonic()) - 3
 
         message = None  # nothing was read
 
@@ -372,7 +372,7 @@ class TestSendTimerIntegration:
         assert timer.need_ka() is False
 
         # Simulate time passing
-        timer.last_sent = int(time.time()) - 61
+        timer.last_sent = int(time.monotonic()) - 61
 
         # Should need keepalive
         assert timer.need_ka() is True
@@ -438,7 +438,7 @@ class TestTimerNotifyMessages:
         session = Mock(return_value='test-session')
         timer = ReceiveTimer(session, HoldTime(1), 4, 5, 'test error')
 
-        timer.last_read = int(time.time()) - 2
+        timer.last_read = int(time.monotonic()) - 2
 
         message = None  # nothing was read
 
@@ -453,7 +453,7 @@ class TestTimerNotifyMessages:
         session = Mock(return_value='test-session')
         timer = ReceiveTimer(session, HoldTime(1), 4, 0, 'custom error message')
 
-        timer.last_read = int(time.time()) - 2
+        timer.last_read = int(time.monotonic()) - 2
 
         message = None  # nothing was read
 
