@@ -51,6 +51,10 @@ def command_too_large(pending: bytes, limit: int = MAX_COMMAND_SIZE) -> bool:
 
 MAX_BACKLOG_SIZE = 100 * mb
 
+# how much is read at once: a command is short, and an answer can be all the routes there are
+COMMAND_READ_SIZE = kb
+ANSWER_READ_SIZE = 64 * kb
+
 # what a turned away client may have sent, read and dropped before closing it, and for how long
 TURN_AWAY_DRAIN_SIZE = 64 * kb
 TURN_AWAY_DRAIN_SECONDS = 0.2
@@ -498,8 +502,14 @@ class Control:
 
         It used to be checked in the first branch of _consume() alone, and the three
         drains below appended to store without it.
+
+        It is a cap on a command. What the daemon answers on stdin is one line however many
+        peers or routes it is about, and only has to fit in the memory allowed for a backlog.
         """
         self._store[source] += chunk
+        if source == self._stdin:
+            self._check_memory(source)
+            return
         if command_too_large(self._store[source]):
             sys.stderr.write(f'received a command larger than {MAX_COMMAND_SIZE:d} bytes - exiting\n')
             sys.stderr.flush()
@@ -512,16 +522,20 @@ class Control:
         self._backlog.pop(fd, None)
         self._store.pop(fd, None)
 
+    def _check_memory(self, source: int) -> None:
+        """Memory limit check, on the bytes queued and not on the number of sources."""
+        if self._backlog[source].nbytes + len(self._store[source]) > MAX_BACKLOG_SIZE:
+            sys.stderr.write('using too much memory - exiting\n')
+            sys.stderr.flush()
+            sys.exit(1)
+
     def _consume(self, source: int) -> None:
+        size = ANSWER_READ_SIZE if source == self._stdin else COMMAND_READ_SIZE
         if not self._backlog[source] and b'\n' not in self._store[source]:
-            self._grow(source, self._read[source](1024))
+            self._grow(source, self._read[source](size))
         else:
-            self._backlog[source].append(self._read[source](1024))
-            # Memory limit check, on the bytes queued and not on the number of sources
-            if self._backlog[source].nbytes + len(self._store[source]) > MAX_BACKLOG_SIZE:
-                sys.stderr.write('using too much memory - exiting\n')
-                sys.stderr.flush()
-                sys.exit(1)
+            self._backlog[source].append(self._read[source](size))
+            self._check_memory(source)
 
     def _enable_ack(self) -> None:
         """Enable ACK for this CLI control process (v6 API format)."""
@@ -747,10 +761,9 @@ class Control:
 
     def _route_daemon_output(self) -> None:
         """Multi client: queue each line from the daemon for the client(s) it is for."""
-        while b'\n' in self._store[self._stdin]:
-            line, rest = self._store[self._stdin].split(b'\n', 1)
+        *lines, self._store[self._stdin] = self._store[self._stdin].split(b'\n')
+        for line in lines:
             self.response_router.route_response(line + b'\n', self.clients)
-            self._store[self._stdin] = rest
 
         if self._backlog[self._stdin]:
             self._grow(self._stdin, self._backlog[self._stdin].popleft())

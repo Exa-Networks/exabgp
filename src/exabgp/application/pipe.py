@@ -45,6 +45,10 @@ def command_too_large(pending: bytes, limit: int = MAX_COMMAND_SIZE) -> bool:
 
 MAX_BACKLOG_SIZE = 100 * mb
 
+# how much is read at once: a command is short, and an answer can be all the routes there are
+COMMAND_READ_SIZE = kb
+ANSWER_READ_SIZE = 64 * kb
+
 
 def named_pipe(root: str, pipename: str = 'exabgp') -> list[str]:
     locations = [
@@ -294,28 +298,38 @@ class Control:
             self.r_pipe: b'',
         }
 
+        def check_memory(source: int | None) -> None:
+            # assuming a route takes 80 chars, 100 Mb is over 1Millions routes
+            # something is really wrong if it was not consummed
+            if backlog[source].nbytes + len(store[source]) > MAX_BACKLOG_SIZE:
+                sys.stderr.write('using too much memory - exiting\n')
+                sys.exit(1)
+
         def grow(source: int | None, chunk: bytes) -> None:
             """store only grows here, so the cap is only checked here.
 
             It used to be checked in the first branch of consume() alone, and the drain at
             the bottom of the loop appended to store without it: a newline followed by a
             megabyte of newline-free data walked straight past the limit.
+
+            It is a cap on a command. What the daemon answers on stdin is one line however
+            many peers or routes it is about, and only has to fit in the backlog's memory.
             """
             store[source] += chunk
+            if source == standard_in:
+                check_memory(source)
+                return
             if command_too_large(store[source]):
                 sys.stderr.write(f'received a command larger than {MAX_COMMAND_SIZE:d} bytes - exiting\n')
                 sys.exit(1)
 
         def consume(source: int | None) -> None:
+            size = ANSWER_READ_SIZE if source == standard_in else COMMAND_READ_SIZE
             if not backlog[source] and b'\n' not in store[source]:
-                grow(source, read[source](1024))
+                grow(source, read[source](size))
             else:
-                backlog[source].append(read[source](1024))
-                # assuming a route takes 80 chars, 100 Mb is over 1Millions routes
-                # something is really wrong if it was not consummed
-                if backlog[source].nbytes + len(store[source]) > MAX_BACKLOG_SIZE:
-                    sys.stderr.write('using too much memory - exiting\n')
-                    sys.exit(1)
+                backlog[source].append(read[source](size))
+                check_memory(source)
 
         reading = [standard_in, self.r_pipe]
 
