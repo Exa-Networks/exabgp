@@ -522,7 +522,7 @@ class Control:
         self._store: dict[int, bytes] = {}
 
     def init(self) -> bool:
-        """Initialize socket server."""
+        """Initialize socket server, saying what goes wrong on stderr: stdout is the daemon's to read."""
         # Remove stale socket file if it exists
         try:
             if os.path.exists(self.socket_path):
@@ -533,23 +533,23 @@ class Control:
                     try:
                         test_sock.connect(self.socket_path)
                         test_sock.close()
-                        sys.stdout.write(
+                        sys.stderr.write(
                             f'error: socket already exists and is active ({os.path.abspath(self.socket_path)})\n'
                         )
-                        sys.stdout.flush()
+                        sys.stderr.flush()
                         return False
                     except OSError:
                         # Socket exists but nothing is listening - it's stale, remove it
                         os.unlink(self.socket_path)
                 else:
-                    sys.stdout.write(
+                    sys.stderr.write(
                         f'error: a file exists which is not a socket ({os.path.abspath(self.socket_path)})\n'
                     )
-                    sys.stdout.flush()
+                    sys.stderr.flush()
                     return False
         except OSError as exc:
-            sys.stdout.write(f'error: could not check socket file {os.path.abspath(self.socket_path)}: {exc}\n')
-            sys.stdout.flush()
+            sys.stderr.write(f'error: could not check socket file {os.path.abspath(self.socket_path)}: {exc}\n')
+            sys.stderr.flush()
             return False
 
         # Create directory if it doesn't exist
@@ -560,11 +560,11 @@ class Control:
                 # mode= is filtered by the umask: exabgp's default of 0o137 left 0o600, a
                 # directory nobody can enter, and binding the socket inside it then failed
                 os.chmod(socket_dir, 0o700)
-                sys.stdout.write(f'created socket directory: {socket_dir}\n')
-                sys.stdout.flush()
+                sys.stderr.write(f'created socket directory: {socket_dir}\n')
+                sys.stderr.flush()
             except OSError as exc:
-                sys.stdout.write(f'error: could not create socket directory {socket_dir}: {exc}\n')
-                sys.stdout.flush()
+                sys.stderr.write(f'error: could not create socket directory {socket_dir}: {exc}\n')
+                sys.stderr.flush()
                 return False
 
         # Create Unix domain socket
@@ -576,8 +576,8 @@ class Control:
             self.server_socket.listen(backlog)
             self.server_socket.setblocking(False)
         except OSError as exc:
-            sys.stdout.write(f'error: could not create socket {os.path.abspath(self.socket_path)}: {exc}\n')
-            sys.stdout.flush()
+            sys.stderr.write(f'error: could not create socket {os.path.abspath(self.socket_path)}: {exc}\n')
+            sys.stderr.flush()
             return False
 
         signal.signal(signal.SIGINT, self.terminate)
