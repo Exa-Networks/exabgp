@@ -74,6 +74,12 @@ class ExtendedCommunitiesBase(Attribute, ABC):
         """A new attribute of the same code, holding these communities."""
         ...
 
+    def index_detail(self) -> str:
+        # The text of a community is a summary: it leaves out the T bit, the AS number and the
+        # decimals of a rate. The octets tell two apart, in the one order the text shows too.
+        octets = sorted(bytes(community.pack()) for community in self.communities)
+        return ' extended-community-value 0x' + b''.join(octets).hex()
+
     def transitive_only(self) -> ExtendedCommunitiesBase | None:
         """These communities without the ones whose T bit is set, None when nothing is left.
 
