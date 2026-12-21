@@ -1163,7 +1163,9 @@ class Peer:
             if getenv().bgp.passive:
                 try:
                     while not self.proto:
-                        await asyncio.sleep(0)  # Yield control while nothing is read
+                        # as run() waits for a neighbor with `passive true`: a sleep of
+                        # nothing kept the event loop, and a whole core, busy
+                        await asyncio.sleep(0.1)
                 except asyncio.CancelledError:
                     if self.proto is None:
                         self.fsm.change(FSM.IDLE)
