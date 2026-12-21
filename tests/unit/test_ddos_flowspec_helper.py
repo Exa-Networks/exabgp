@@ -18,10 +18,18 @@ import pathlib
 import sys
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from exabgp.reactor.api import API
+
 HELPER = pathlib.Path(__file__).resolve().parents[2] / 'etc' / 'exabgp' / 'run' / 'api-ddos-flowspec.run'
+
+PROTOCOLS = [
+    *('tcp', 'udp', 'icmp', 'icmpv6', 'gre', 'ospf', 'sctp'),
+    *('ipip', 'igmp', 'egp', 'pim', 'vrrp', 'l2tp', 'ipv6-icmp'),
+]
 
 Post = Callable[[Any], tuple[list[int], str]]
 
@@ -93,3 +101,18 @@ def test_no_field_adds_to_the_command(post: Post, field: str, value: str) -> Non
     # a port is parsed, and only the number is written: int() takes the blanks around it
     assert written.count('\n') == (codes == [200])
     assert 'shutdown' not in written
+
+
+@pytest.mark.parametrize('protocol', [*PROTOCOLS, 'ICMPv6'])
+def test_a_protocol_taken_by_the_webhook_is_one_exabgp_takes(post: Post, protocol: str) -> None:
+    rule = {'destination': '192.0.2.0/24', 'protocol': protocol}
+    for action in ('mitigate', 'clear'):
+        codes, written = post({'action': action, **rule})
+        assert codes == [200]
+        assert API(MagicMock()).api_flow(written.strip())
+
+
+@pytest.mark.parametrize(('protocol', 'number'), [('icmpv6', 58), ('ipv6-icmp', 58), ('vrrp', 112), ('l2tp', 115)])
+def test_a_protocol_exabgp_has_no_name_for_is_sent_as_its_number(post: Post, protocol: str, number: int) -> None:
+    _, written = post({'action': 'mitigate', 'destination': '192.0.2.0/24', 'protocol': protocol})
+    assert f'protocol {number};' in written

@@ -64,13 +64,16 @@ logging.basicConfig(
 log = logging.getLogger("ddos-flowspec")
 
 # ---------------------------------------------------------------------------
-# Known protocols for validation (IP protocol names accepted by ExaBGP)
+# Known protocols for validation (IP protocol names)
 # ---------------------------------------------------------------------------
 
 KNOWN_PROTOCOLS = frozenset({
     "tcp", "udp", "icmp", "icmpv6", "gre", "ospf", "sctp",
     "ipip", "igmp", "egp", "pim", "vrrp", "l2tp", "ipv6-icmp",
 })
+
+# the ones ExaBGP has no name for: it takes the number
+PROTOCOL_NUMBERS = {"icmpv6": 58, "ipv6-icmp": 58, "vrrp": 112, "l2tp": 115}
 
 # ---------------------------------------------------------------------------
 # Active mitigations -- keyed by a deterministic rule ID so we can withdraw
@@ -171,7 +174,7 @@ def build_flowspec_announce(
     if dst:
         match_parts.append(f"destination {dst}")
     if proto:
-        match_parts.append(f"protocol {proto}")
+        match_parts.append(f"protocol {PROTOCOL_NUMBERS.get(proto.lower(), proto)}")
     if port:
         match_parts.append(f"destination-port ={port}")
     if source_port:
@@ -200,7 +203,7 @@ def build_flowspec_withdraw(
     if dst:
         match_parts.append(f"destination {dst}")
     if proto:
-        match_parts.append(f"protocol {proto}")
+        match_parts.append(f"protocol {PROTOCOL_NUMBERS.get(proto.lower(), proto)}")
     if port:
         match_parts.append(f"destination-port ={port}")
     if source_port:
