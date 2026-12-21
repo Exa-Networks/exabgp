@@ -403,7 +403,10 @@ class LabelBase(INET):
         if self.labels is not Labels.NOLABEL:
             internal.append(self.labels.json(raw=False))
         internal += [part for part in self.v4_json_qualifier() if part]
-        return '{{ "nlri": "{}", {} }}'.format(self.cidr.prefix(), ', '.join(internal))
+        prefix = f'"{self.cidr.prefix()}"'
+        if compact and not internal:
+            return prefix
+        return '{{ {} }}'.format(', '.join([f'"nlri": {prefix}', *internal]))
 
     def v4_json_qualifier(self) -> list[str]:
         return []
