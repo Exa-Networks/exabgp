@@ -66,9 +66,13 @@ class RIB:
         self.outgoing.families = families
         self.outgoing.delete_cached_family(families)
 
-        if not adj_rib_out:
+        # Only when the switch is turned off. With it off already the cache is empty, and what
+        # clear() would take belongs to the session, which a reload that changes nothing leaves
+        # up: the routes queued and which helper gave them, the prefix-limit count, the
+        # End-of-RIB received
+        if self.outgoing.cache and not adj_rib_out:
             self.outgoing.clear()
-        if not adj_rib_in:
+        if self.incoming.cache and not adj_rib_in:
             self.incoming.clear()
         # The switches are the new configuration's, not those the tables were first built with
         self.incoming.cache = adj_rib_in
