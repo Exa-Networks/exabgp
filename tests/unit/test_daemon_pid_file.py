@@ -21,6 +21,9 @@ from tests import negotiation
 # above the largest pid of any system exabgp runs on, so no process has it, and still a pid_t
 STALE = '2000000000'
 
+# more than a pid_t holds: the system call can not even be made with it
+NO_PID = '99999999999999999999'
+
 
 @pytest.fixture
 def daemon(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]:
@@ -34,7 +37,7 @@ def daemon(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]:
     os.chdir(directory)
 
 
-@pytest.mark.parametrize('left_behind', [None, f'{STALE}\n', f'{STALE}\n{STALE}\n'])
+@pytest.mark.parametrize('left_behind', [None, f'{STALE}\n', f'{STALE}\n{STALE}\n', f'{NO_PID}\n'])
 def test_the_file_holds_our_pid_alone(daemon: Any, left_behind: str | None) -> None:
     path = Path(daemon.pid)
     if left_behind is not None:

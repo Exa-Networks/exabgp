@@ -116,6 +116,8 @@ class Daemon:
                 return False
             # should never happen
             return False
+        except OverflowError:  # a number no process can have
+            return False
 
     def savepid(self) -> bool:
         if not self.pid:
