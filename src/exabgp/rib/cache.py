@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from copy import deepcopy
 from typing import TYPE_CHECKING, Self, cast
 
+from exabgp.bgp.message.open.capability.negotiated import Negotiated
 from exabgp.logger import lazymsg, log
 from exabgp.protocol.family import FamilyTuple
 
@@ -109,7 +110,20 @@ class Cache:
             )
             return False
 
-        return True
+        return self._same_nlri(cached.nlri, route.nlri)
+
+    @staticmethod
+    def _same_nlri(cached: NLRI, nlri: NLRI) -> bool:
+        """Whether two NLRI of one index are also the same bytes for the peer.
+
+        The index is the route key, which leaves out what an NLRI only carries: the labels
+        of a labelled route, the TEID, QFI and addresses of a MUP Type 1 ST route. A change
+        of those alone is a route the peer does not have. Asked last, so only a route which
+        is otherwise a duplicate is packed.
+        """
+        if cached is nlri:
+            return True
+        return bytes(cached.pack_nlri(Negotiated.UNSET)) == bytes(nlri.pack_nlri(Negotiated.UNSET))
 
     @staticmethod
     def _make_index(nlri: NLRI) -> bytes:
