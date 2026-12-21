@@ -184,11 +184,21 @@ class Control:
         mfl |= os.O_SYNC
         fcntl.fcntl(fd, fcntl.F_SETFL, mfl)
 
-    def loop(self) -> None:
+    def open_recv(self) -> None:
+        """Open the pipe commands come from, or leave: without it there is nothing to forward.
+
+        terminate() does not exit the first time it is called, so it is not enough here.
+        """
         try:
             self.r_pipe = os.open(self.recv, os.O_RDWR | os.O_NONBLOCK | os.O_EXCL)
-        except OSError:
+        except OSError as exc:
+            sys.stderr.write(f'could not open the named pipe {self.recv} ({exc})\n')
+            sys.stderr.flush()
             self.terminate()
+            sys.exit(1)
+
+    def loop(self) -> None:
+        self.open_recv()
 
         standard_in = sys.stdin.fileno()
         standard_out = sys.stdout.fileno()
