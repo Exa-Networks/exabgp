@@ -425,6 +425,10 @@ class Alarm(Exception):
     """Exception to signal an alarm condition."""
 
 
+class Terminated(BaseException):
+    """SIGTERM: we are to leave. Not an Exception, which logging swallows when it is raised in a handler."""
+
+
 def check(cmd: str | None, timeout: int) -> bool:
     """Check the return code of the given command.
 
@@ -537,8 +541,9 @@ def loop(options: argparse.Namespace) -> None:
             sys.stdout.write(f'{command} {announce}\n')
             sys.stdout.flush()
 
-            # Wait for confirmation from ExaBGP if expected
-            if options.no_ack:
+            # Wait for confirmation from ExaBGP if expected. Not when leaving: a daemon which
+            # is stopping answers nothing, and kills us, our addresses still set, if we wait.
+            if options.no_ack or target is States.EXIT:
                 continue
             # if the program is not ran manually, do not read the input
             if hasattr(sys.stdout, 'isatty') and sys.stdout.isatty():
@@ -638,29 +643,35 @@ def loop(options: argparse.Namespace) -> None:
     checks = 0
     state = States.INIT
 
-    # Do cleanups on SIGTERM
     def sigterm_handler(signum: int, frame: object) -> None:  # pylint: disable=W0612,W0613
+        """Leave whatever is being done: the exit is not run from here, in the middle of it."""
+        raise Terminated
+
+    try:
+        signal.signal(signal.SIGTERM, sigterm_handler)
+        while True:
+            checks, state = one(checks, state)
+
+            try:
+                # How much we should sleep?
+                if state in (States.FALLING, States.RISING):
+                    time.sleep(options.fast)
+                elif options.interval == 0:
+                    logger.info('interval set to zero, exiting after the announcement')
+                    exabgp(States.END)
+                    break
+                else:
+                    time.sleep(options.interval)
+            except KeyboardInterrupt:
+                exabgp(States.EXIT)
+                break
+    except Terminated:
+        # Do cleanups on SIGTERM. A second one does not stop them, nor does the timeout of
+        # the check which was running.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.alarm(0)
         exabgp(States.EXIT)
         sys.exit(0)
-
-    signal.signal(signal.SIGTERM, sigterm_handler)
-
-    while True:
-        checks, state = one(checks, state)
-
-        try:
-            # How much we should sleep?
-            if state in (States.FALLING, States.RISING):
-                time.sleep(options.fast)
-            elif options.interval == 0:
-                logger.info('interval set to zero, exiting after the announcement')
-                exabgp(States.END)
-                break
-            else:
-                time.sleep(options.interval)
-        except KeyboardInterrupt:
-            exabgp(States.EXIT)
-            break
 
 
 def cmdline(cmdarg: argparse.Namespace) -> None:
