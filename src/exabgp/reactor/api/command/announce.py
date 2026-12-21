@@ -892,3 +892,23 @@ def v6_withdraw(self: API, reactor: Reactor, service: str, peers: list[str], com
 
     # Pass action='withdraw' for clean format parsing
     return bool(handler(self, reactor, service, peers, command, use_json, action='withdraw'))
+
+
+# the handlers of the kinds of route a group applies, which an API 4 line naming its neighbor
+# (`neighbor <selector> announce|withdraw <route> ...`) is dispatched to directly
+API_4_ROUTE_HANDLERS = frozenset(
+    {
+        announce_route,
+        announce_ipv4,
+        announce_ipv6,
+        announce_flow,
+        announce_vpls,
+        announce_attributes,
+        withdraw_route,
+        withdraw_ipv4,
+        withdraw_ipv6,
+        withdraw_flow,
+        withdraw_vpls,
+        withdraw_attribute,
+    }
+)

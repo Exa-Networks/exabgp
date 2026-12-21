@@ -91,12 +91,12 @@ class API:
     def _held_by_group(
         self, reactor: Reactor, service: str, handler: Handler, peers: list[str], remaining: str, use_json: bool
     ) -> bool:
-        """Hold `peer <selector> announce|withdraw <route> ...` for the group block it is written in.
+        """Hold `peer|neighbor <selector> announce|withdraw <route> ...` for the group it is written in.
 
-        The API 4 lines, which start with announce or withdraw, are held before they are
-        dispatched. The API 6 form is only known for one once dispatched, which also gives
-        the peers its selector names: without this, it was applied at once and the group
-        end had nothing to do.
+        The API 4 lines which start with announce or withdraw are held before they are
+        dispatched. A line starting with a selector is only known for one once dispatched,
+        which also gives the peers named: without this, it was applied at once, before the
+        lines written ahead of it.
         """
         from exabgp.reactor.api.command import announce as announce_cmd
         from exabgp.reactor.api.command import group as group_cmd
@@ -107,6 +107,9 @@ class API:
             action = 'announce'
         elif handler is announce_cmd.v6_withdraw:
             action = 'withdraw'
+        elif handler in announce_cmd.API_4_ROUTE_HANDLERS:
+            # only `neighbor <selector> ...` is dispatched to them, the action still in front
+            action, _, remaining = remaining.partition(' ')
         else:
             return False
         # what a group applies is routes: an EOR or a route-refresh is sent as it comes

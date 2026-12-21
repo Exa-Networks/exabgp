@@ -84,6 +84,59 @@ def test_an_api_6_command_in_a_group_waits_for_its_end(daemon: Daemon) -> None:
     assert daemon.announced(FIRST) == []
 
 
+def test_an_api_4_command_for_a_neighbor_in_a_group_waits_for_its_end(text_daemon: Daemon) -> None:
+    """`neighbor <selector> announce ...` was applied at once, before the lines written ahead of
+    it: a withdraw found nothing to withdraw, and the announce it followed was applied after."""
+    text_daemon.send('group start')
+    assert text_daemon.send('announce route 10.1.0.0/24 next-hop 1.2.3.4') == ['done']
+    assert text_daemon.send(f'neighbor {FIRST} withdraw route 10.1.0.0/24') == ['done']
+    assert text_daemon.send(f'neighbor {FIRST} announce route 10.2.0.0/24 next-hop 1.2.3.4') == ['done']
+    assert text_daemon.announced(FIRST) == []
+
+    assert text_daemon.send('group end') == ['group processed: 2 announced, 1 withdrawn', 'done']
+    assert text_daemon.announced(FIRST) == ['10.2.0.0/24']
+    assert text_daemon.announced(SECOND) == ['10.1.0.0/24']
+
+
+@pytest.mark.parametrize(
+    'route',
+    [
+        'route 10.1.0.0/24 next-hop 1.2.3.4',
+        'ipv4 unicast 10.1.0.0/24 next-hop 1.2.3.4',
+        'ipv6 unicast 2001:db8::/32 next-hop 2001:db8::1',
+        'flow route { match { source 10.0.0.0/24; } then { discard; } }',
+        'vpls endpoint 10 offset 20 size 8 base 203 rd 1:1 next-hop 1.2.3.4',
+        'attribute next-hop 1.2.3.4 nlri 10.1.0.0/24',
+        'attributes next-hop 1.2.3.4 nlri 10.1.0.0/24',
+    ],
+)
+def test_every_kind_of_route_for_a_neighbor_is_applied_as_it_is_outside_a_group(
+    text_daemon: Daemon, route: str
+) -> None:
+    def held() -> list[str]:
+        return [str(route) for route in text_daemon.neighbor(FIRST).rib.outgoing.cached_routes(None)]
+
+    assert text_daemon.send(f'neighbor {FIRST} announce {route}') == ['done']
+    alone = held()
+    assert len(alone) == 1
+    assert text_daemon.send(f'neighbor {FIRST} withdraw {route}') == ['done']
+    assert held() == []
+
+    for action, expected in (('announce', alone), ('withdraw', [])):
+        before = held()
+        text_daemon.send('group start')
+        assert text_daemon.send(f'neighbor {FIRST} {action} {route}') == ['done']
+        assert held() == before
+        assert text_daemon.send('group end')[-1] == 'done'
+        assert held() == expected
+
+
+def test_an_api_4_command_for_an_unknown_neighbor_is_refused_in_a_group(text_daemon: Daemon) -> None:
+    text_daemon.send('group start')
+    assert text_daemon.send('neighbor 127.0.0.99 announce route 10.1.0.0/24 next-hop 1.2.3.4') == ['error']
+    assert text_daemon.send('group end') == ['group ended (0 commands)', 'done']
+
+
 def test_what_is_not_a_route_is_not_held_by_a_group(daemon: Daemon) -> None:
     daemon.send('group start')
     assert answer(daemon.send('system version'))[0]['application'] == 'exabgp'
