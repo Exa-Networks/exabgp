@@ -74,3 +74,15 @@ def test_a_history_with_less_in_it_is_read(history: Path, content: str, capsys: 
     HistoryTracker(enabled=True)
     assert history.read_text() == content
     assert capsys.readouterr().err == ''
+
+
+def test_a_history_which_can_not_be_read_for_now_is_not_lost(history: Path) -> None:
+    HistoryTracker(enabled=True).record_command('peer list')
+    with patch('builtins.open', side_effect=OSError(24, 'Too many open files')):
+        tracker = HistoryTracker(enabled=True)
+    # the shortage is over when the next command is typed
+    tracker.record_command('daemon status')
+    assert _commands(history) == ['peer list']
+    # and the next session goes on from it
+    HistoryTracker(enabled=True).record_command('daemon status')
+    assert _commands(history) == ['daemon status', 'peer list']

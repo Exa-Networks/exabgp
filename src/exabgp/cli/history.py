@@ -196,13 +196,9 @@ class HistoryTracker:
             self._put_aside(self._history_path, exc)
 
         except OSError:
-            # Corrupted history file - delete and start fresh
-            # The delete is housekeeping, not the recovery: starting from no statistics
-            # is what makes the session work again, and the first command recorded
-            # overwrites the file whether or not this removal succeeded.
-            with contextlib.suppress(OSError):
-                self._history_path.unlink()
-            self._stats = {}
+            # Nothing says the file is wrong, only that it can not be read now: it is kept, and
+            # as recording a command would overwrite it with this session alone, none is
+            self.enabled = False
 
     @staticmethod
     def _parse_history(data: Any) -> dict[str, CommandStats]:
