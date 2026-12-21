@@ -381,14 +381,15 @@ def remove_ips(
     """
     existing = set(system_ips(ip_ifnames, label, True, label_exact_match))
 
-    toremove = set(ips) & existing
-    for ip in toremove:
+    removed: set[IPv4Network | IPv6Network] = set()
+    for ip in set(ips) & existing:
         ifname = ip_ifname(ip, ip_ifnames)
         logger.debug('Remove %s IP address %s', ifname, ip)
         with open(os.devnull, 'w') as fnull:
             cmd = address_command('delete', ip, ifname, label, sudo)
             try:
                 subprocess.check_call(cmd, stdout=fnull, stderr=fnull)
+                removed.add(ip)
             except subprocess.CalledProcessError:
                 logger.warning(
                     'Unable to remove %s IP address %s - is \
@@ -396,7 +397,7 @@ def remove_ips(
                     ifname,
                     str(ip),
                 )
-    return toremove
+    return removed
 
 
 def drop_privileges(user: str | None, group: str | None) -> None:

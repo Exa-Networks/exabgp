@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from exabgp.application import healthcheck
-from exabgp.application.healthcheck import loop, setup_ips
+from exabgp.application.healthcheck import loop, remove_ips, setup_ips
 
 Network = IPv4Network | IPv6Network
 
@@ -139,6 +139,21 @@ def test_on_exit_only_the_addresses_it_added_are_removed(system: Any) -> None:
     assert fake.added == ['192.0.2.2/32']
     assert fake.deleted == ['192.0.2.2/32']
     assert before in fake.present
+
+
+def test_an_address_which_could_not_be_removed_is_still_its_own(system: Any) -> None:
+    # forgotten, it was not tried again on exit, and stayed on the box
+    stays, goes = ip_network('192.0.2.1/32'), ip_network('192.0.2.2/32')
+    fake = system([stays, goes])
+
+    def refused(cmd: list[str], **_: Any) -> int:
+        if str(stays) in cmd:
+            raise subprocess.CalledProcessError(2, cmd)
+        return fake.check_call(cmd)
+
+    with patch.object(healthcheck.subprocess, 'check_call', refused):
+        assert remove_ips({stays, goes}, {}, None, False) == {goes}
+    assert fake.deleted == ['192.0.2.2/32']
 
 
 def test_path_id_zero_is_sent(system: Any) -> None:
