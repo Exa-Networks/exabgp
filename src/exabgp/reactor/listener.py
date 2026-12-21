@@ -393,21 +393,30 @@ class Listener:
         return peer_connected
 
     def _connected(self) -> Generator[Incoming, None, None]:
+        for sock, io in list(self._accepted.items()):
+            # first, whatever becomes of the connection: a socket left in _accepted is taken
+            # as having one still to be served, and incoming() accepts nothing more on it
+            del self._accepted[sock]
+            connection = self._incoming(sock.family, io)
+            if connection is not None:
+                yield connection
+
+    def _incoming(self, family: socket.AddressFamily, io: socket.socket) -> Incoming | None:
+        """The connection accepted as `io`, None when the peer has already gone.
+
+        A peer which resets its connection once accepted has no address left to ask for,
+        which the kernel says with an OSError. That is the end of this connection alone.
+        """
         try:
-            for sock, io in list(self._accepted.items()):
-                del self._accepted[sock]
-                if sock.family == socket.AF_INET:
-                    local_ip = io.getpeername()[0]  # local_ip,local_port
-                    remote_ip = io.getsockname()[0]  # remote_ip,remote_port
-                elif sock.family == socket.AF_INET6:
-                    local_ip = io.getpeername()[0]  # local_ip,local_port,local_flow,local_scope
-                    remote_ip = io.getsockname()[0]  # remote_ip,remote_port,remote_flow,remote_scope
-                else:
-                    raise AcceptError(f'unexpected address family ({sock.family})')
-                fam = self._family_AFI_map[sock.family]
-                yield Incoming(fam, remote_ip, local_ip, io)
-        except NetworkError as exc:
+            if family not in (socket.AF_INET, socket.AF_INET6):
+                raise AcceptError(f'unexpected address family ({family})')
+            peer_ip = io.getpeername()[0]
+            local_ip = io.getsockname()[0]
+            return Incoming(self._family_AFI_map[family], local_ip, peer_ip, io)
+        except (NetworkError, OSError) as exc:
             log.critical(lazymsg('{exc}', exc=str(exc)), 'network')
+            io.close()
+            return None
 
     def new_connections(self) -> Generator[None, None, None]:
         if not self.serving:
