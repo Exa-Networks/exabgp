@@ -14,7 +14,7 @@ import asyncio
 import random
 import select
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import ClassVar
 
 from exabgp.bgp.message import Message
@@ -45,6 +45,11 @@ class Connection:
     direction: ClassVar[str] = 'undefined'
     identifier: ClassVar[dict[str, int]] = {}
 
+    # What may be held for a peer which is not reading: the rest of one message, extended or
+    # not, and the short ones (End-of-RIB of each family) sent with it. A session starts
+    # nothing else while something is held, so this is a limit it does not reach.
+    UNSENT_BYTES_MAX: ClassVar[int] = 2 * ExtendedMessage.EXTENDED_SIZE
+
     def __init__(self, afi: AFI, peer: str, local: str) -> None:
         self.msg_size: int = ExtendedMessage.INITIAL_SIZE
         self.defensive: bool = getenv().debug.defensive
@@ -68,6 +73,15 @@ class Connection:
         # set while a read waits for the socket: the event loop watches the descriptor then,
         # and has to be told before it is closed and given to another connection
         self._read_waiting: asyncio.Future[None] | None = None
+
+        # What was given to writer_async and the socket had no room for, sent in order by
+        # _send_unsent when it has some. _sent_all is set while there is nothing.
+        self._unsent: bytearray = bytearray()
+        self._sent_all: asyncio.Event = asyncio.Event()
+        self._sent_all.set()
+        self._write_loop: asyncio.AbstractEventLoop | None = None
+        # called once when the last of what was held has gone
+        self.when_sent: Callable[[], None] | None = None
 
         self.id: int = self.identifier.get(self.direction, 1)
 
@@ -110,6 +124,7 @@ class Connection:
         if not self.io:
             return
         self._stop_waiting_to_read()
+        self._forget_unsent()
         log.warning(lazymsg('connection.closing name={n}', n=self.name()), source=self.session())
         try:
             self.io.close()
@@ -125,11 +140,16 @@ class Connection:
         shutdown, a removal, a collision): nothing will await a write once the session is
         gone. A message this short fits in any send buffer a peer is still reading from,
         and one too full to take it belongs to a peer which would not read it anyway.
+        What is still held goes first: `data` in the middle of another message would be
+        read as a part of it, so it is not sent when the rest of that message can not be.
         """
         written = False
         if self.io is not None:
             try:
-                written = self.io.send(data) == len(data)
+                if self._unsent:
+                    del self._unsent[: self.io.send(self._unsent)]
+                if not self._unsent:
+                    written = self.io.send(data) == len(data)
             except OSError as exc:
                 log.debug(lazymsg('tcp.send.unsent peer={p} error={e}', p=self.peer, e=errstr(exc)), self.session())
         self.close()
@@ -325,42 +345,106 @@ class Connection:
                     yield False
 
     async def writer_async(self, data: Buffer) -> None:
-        """Write data to socket (async version)
+        """Send `data`, holding what the socket has no room for instead of waiting for it.
 
-        Uses asyncio for I/O operations.
-        Async version of writer() for hybrid event loop integration.
-
-        NOTE: asyncio.sock_sendall() properly integrates with the event loop's
-        I/O polling, so we don't need manual polling or busy-waiting.
-        The event loop handles yielding control automatically while waiting
-        to send data.
+        A peer which is slow to read, or busy sending to us, fills the socket. Waiting here
+        stopped the session from reading, so two peers sending a table to each other each
+        waited for the other for ever, and neither the hold timer nor a teardown could end
+        it. The event loop sends what is held, in the order it was given, while the session
+        goes on. The session asks unsent() before it starts sending anything more.
         """
         if not self.io:
             return
 
-        loop = asyncio.get_event_loop()
         log.debug(lazyformat('sending TCP payload', data), self.session())
 
-        try:
-            # asyncio.sock_sendall() handles I/O waiting automatically via event loop
-            # This yields control to other tasks while waiting to send
-            await loop.sock_sendall(self.io, data)
+        if self._unsent and len(self._unsent) + len(data) > self.UNSENT_BYTES_MAX:
+            await self._sent_all.wait()
+            if self.io is None:
+                raise NotConnected('the TCP connection was closed while writing to it')
 
+        # behind what is held, never in the middle of it
+        if self._unsent:
+            self._unsent += data
+            return
+
+        try:
+            sent = self._send_now(data)
         except OSError as exc:
-            if exc.errno == errno.EPIPE:
-                # The TCP connection is gone
-                self.close()
-                raise NetworkError('Broken TCP connection') from None
-            elif exc.args[0] in error.fatal:
-                self.close()
-                log.critical(
-                    lazymsg('tcp.send.error name={n} peer={p} error={e}', n=self.name(), p=self.peer, e=errstr(exc)),
-                    self.session(),
-                )
-                raise NetworkError(f'Problem while writing data to the network ({errstr(exc)})') from None
-            else:
-                log.critical(lazymsg('tcp.write.error name={n} peer={p}', n=self.name(), p=self.peer), self.session())
-                raise NetworkError(f'Problem while writing data to the network ({errstr(exc)})') from None
+            raise self._write_failed(exc) from None
+
+        if sent < len(data):
+            self._hold(memoryview(data)[sent:])
+
+    def unsent(self) -> bool:
+        """Whether something written is still held, the peer not reading fast enough."""
+        return bool(self._unsent)
+
+    async def all_sent(self) -> None:
+        """Wait until nothing written is held any more: it was sent, or the connection closed."""
+        await self._sent_all.wait()
+
+    def _send_now(self, data: Buffer | bytearray) -> int:
+        """Send what the socket has room for, and return how much that was."""
+        assert self.io is not None, 'the caller checked the socket'
+        try:
+            return self.io.send(data)
+        except (BlockingIOError, InterruptedError) as exc:
+            log.debug(
+                lazymsg('tcp.blocking.write name={n} peer={p} error={e}', n=self.name(), p=self.peer, e=errstr(exc)),
+                self.session(),
+            )
+            return 0
+
+    def _hold(self, data: Buffer) -> None:
+        """Keep `data` and have the event loop send it when the socket has room."""
+        assert self.io is not None, 'only what an open socket refused is held'
+        assert not self._unsent, 'what is written behind something held is added to it'
+        self._unsent += data
+        self._sent_all.clear()
+        self._write_loop = asyncio.get_running_loop()
+        self._write_loop.add_writer(self.io.fileno(), self._send_unsent)
+
+    def _send_unsent(self) -> None:
+        """Send what the socket now takes of what is held. Called by the event loop."""
+        if self.io is None:
+            return
+        try:
+            del self._unsent[: self._send_now(self._unsent)]
+        except OSError as exc:
+            # nobody awaits this: closing ends the read in progress, which ends the session
+            self._write_failed(exc)
+            self.close()
+            return
+        if self._unsent:
+            return
+        self._forget_unsent()
+        if self.when_sent is not None:
+            self.when_sent()
+
+    def _forget_unsent(self) -> None:
+        """Drop what is held, if anything, and have the event loop forget the socket."""
+        self._unsent.clear()
+        loop, self._write_loop = self._write_loop, None
+        if loop is not None and self.io is not None:
+            loop.remove_writer(self.io.fileno())
+        self._sent_all.set()
+
+    def _write_failed(self, exc: OSError) -> NetworkError:
+        """Close the connection if it is lost, and return what the writer is to raise."""
+        if exc.errno == errno.EPIPE:
+            # The TCP connection is gone
+            self.close()
+            return NetworkError('Broken TCP connection')
+        if exc.args[0] in error.fatal:
+            self.close()
+            log.critical(
+                lazymsg('tcp.send.error name={n} peer={p} error={e}', n=self.name(), p=self.peer, e=errstr(exc)),
+                self.session(),
+            )
+        else:
+            log.critical(lazymsg('tcp.write.error name={n} peer={p}', n=self.name(), p=self.peer), self.session())
+        return NetworkError(f'Problem while writing data to the network ({errstr(exc)})')
 
     async def reader_async(self) -> tuple[int, MessageCode, Buffer, Buffer, NotifyError | None]:
         """Read BGP message header and body with zero-copy buffers (async version).

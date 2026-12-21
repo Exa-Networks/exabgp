@@ -7,6 +7,7 @@ License: 3-clause BSD. (See the COPYRIGHT file)
 
 from __future__ import annotations
 
+import asyncio
 import traceback
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, cast
@@ -41,10 +42,9 @@ from exabgp.bgp.message.refresh import RouteRefresh
 from exabgp.bgp.message.update.collection import UpdateCollection
 from exabgp.environment import getenv
 from exabgp.logger import lazymsg, log
-
-# from exabgp.reactor.network.error import NotifyError
 from exabgp.protocol.family import AFI, SAFI
 from exabgp.protocol.ip import IP
+from exabgp.reactor.network.error import NetworkError
 from exabgp.reactor.network.outgoing import Outgoing
 from exabgp.rib.flow_validation import validate_flows
 from exabgp.util.types import Buffer
@@ -56,6 +56,10 @@ MAX_BACKLOG = 15000
 # because the header is read before any decoder sees the message.
 MESSAGE_HEADER_ERROR = 1
 BAD_MESSAGE_TYPE = 3
+
+# How long the last message of a session, and what is held before it, may take to be sent to a
+# peer which is not reading. The session is over: this only delays closing it.
+LAST_MESSAGE_SECONDS = 1.0
 
 
 class Protocol:
@@ -215,6 +219,9 @@ class Protocol:
         self.peer.stats[code] += 1
 
         await self.connection.writer_async(raw)
+        # the connection is closed next, which would drop what it still holds
+        if message.ID == Message.CODE.NOTIFICATION:
+            await self.all_sent()
         self._sent(message.ID)
 
         # told after the write, not before it: a process which waits on this to
@@ -222,6 +229,23 @@ class Protocol:
         # which raised is no longer reported as a message we sent
         if self._api.get(code, False):
             self._to_api('send', message, raw)
+
+    def unsent(self) -> bool:
+        """Whether the peer is yet to make room for what it was last sent."""
+        return self.connection is not None and self.connection.unsent()
+
+    async def all_sent(self) -> None:
+        """Wait for what was written to be sent, before closing: NetworkError when it is not."""
+        if not self.unsent():
+            return
+        connection = self.connection
+        assert connection is not None, 'only a connection holds something unsent'
+        try:
+            await asyncio.wait_for(connection.all_sent(), timeout=LAST_MESSAGE_SECONDS)
+        except TimeoutError:
+            raise NetworkError('the peer is not reading what it is sent') from None
+        if connection.io is None:
+            raise NetworkError('the TCP connection was lost while writing to it')
 
     def _sent(self, message_id: MessageCode) -> None:
         """RFC 4271 8.2.2: a KEEPALIVE or an UPDATE sent restarts the KeepaliveTimer."""

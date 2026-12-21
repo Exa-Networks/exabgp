@@ -1287,6 +1287,9 @@ class Peer:
                     break
                 # Yield control to allow async API readers to process commands
                 await asyncio.sleep(0)
+                # the peer is not reading fast enough: the rest once it has read this
+                if self.proto.unsent():
+                    break
 
         return (new_routes, include_withdraw)
 
@@ -1327,6 +1330,31 @@ class Peer:
             self._end_of_rib_sent.add(family)
 
         return send_eor
+
+    async def _send_pending(
+        self,
+        new_routes: UpdateSender | None,
+        include_withdraw: bool,
+        send_eor: bool,
+        routes_per_iteration: int,
+    ) -> tuple[UpdateSender | None, bool, bool]:
+        """Send what waits to be sent, starting nothing while the peer has yet to read the last of it.
+
+        Returns:
+            Tuple of (updated new_routes, updated include_withdraw flag, updated send_eor flag)
+        """
+        assert self.proto is not None, 'Protocol must be established'
+        if not self.proto.unsent():
+            await self._send_operational_messages()
+        if not self.proto.unsent():
+            await self._send_refresh_messages()
+        if not self.proto.unsent():
+            new_routes, include_withdraw = await self._send_route_updates(
+                new_routes, include_withdraw, routes_per_iteration
+            )
+        if not self.proto.unsent():
+            send_eor = await self._send_eor_messages(send_eor, new_routes)
+        return new_routes, include_withdraw, send_eor
 
     def _holding_for_commands(self) -> bool:
         """Whether to leave the RIB alone while the reactor applies API commands.
@@ -1420,22 +1448,33 @@ class Peer:
         Waiting the whole timeout with a route just queued delayed it by as much: a helper's
         announce and its withdraw 0.1s later could meet in one flush, and the announce was
         never sent. The reactor ends the wait once its commands are applied, as the timeout
-        would, so a read cut short loses no bytes (Connection._reader_async).
+        would, so a read cut short loses no bytes (Connection._reader_async). So does the
+        connection, once a peer which was not reading has taken what it was sent.
         """
         assert self.proto is not None
+        assert self.proto.connection is not None
+        connection = self.proto.connection
         readers = self.reactor.asynchronous.readers
         message: Message | None
         try:
             async with asyncio.timeout(MESSAGE_READ_SECONDS) as deadline:
                 readers.add(deadline)
+                connection.when_sent = lambda: self._read_no_longer(deadline)
                 try:
                     message = await self.proto.read_message()
                 finally:
+                    connection.when_sent = None
                     readers.discard(deadline)
         except TimeoutError:
             message = None
             await asyncio.sleep(0)
         return message
+
+    @staticmethod
+    def _read_no_longer(deadline: asyncio.Timeout) -> None:
+        """End the wait of _read_message_or_none, as if its time had passed."""
+        if not deadline.expired():
+            deadline.reschedule(asyncio.get_running_loop().time())
 
     def _log_changed_statistics(self) -> None:
         """Log every statistic which changed since the last time we asked."""
@@ -1459,6 +1498,22 @@ class Peer:
             # It was dropped, and the peer left believing a new session had started
             raise Notify(5, 3, 'OPEN on an established session', data=bytes([Message.CODE.OPEN.value]))
 
+    def _ends_quietly(self) -> bool:
+        """Whether the teardown which ended the loop closes the session without a NOTIFICATION."""
+        if self._teardown_by_operator or not self.neighbor.capability.graceful_restart:
+            return False
+        assert self.proto is not None
+        assert self.proto.negotiated.sent_open is not None
+        return self.proto.negotiated.sent_open.capabilities.announced(Capability.CODE.GRACEFUL_RESTART)
+
+    async def _finish_last_message(self) -> None:
+        """Before a session is closed without a NOTIFICATION, let the message being sent go whole."""
+        assert self.proto is not None
+        try:
+            await self.proto.all_sent()
+        except NetworkError as exc:
+            log.debug(lazymsg('session.closing.unsent error={e}', e=str(exc)), self.id())
+
     def _raise_session_end(self) -> NoReturn:
         """Raise the teardown which ended the loop, or close quietly for a restart of ours under Graceful Restart.
 
@@ -1472,11 +1527,7 @@ class Peer:
             lazymsg('async.mainloop.ended graceful_restart={gr}', gr=bool(self.neighbor.capability.graceful_restart)),
             self.id(),
         )
-        if (
-            not self._teardown_by_operator
-            and self.neighbor.capability.graceful_restart
-            and self.proto.negotiated.sent_open.capabilities.announced(Capability.CODE.GRACEFUL_RESTART)
-        ):
+        if self._ends_quietly():
             log.error(lazymsg('session.closing reason=graceful_restart'), self.id())
             self._close('graceful restarted negotiated, closing without sending any notification')
             raise NetworkError('closing')
@@ -1516,6 +1567,8 @@ class Peer:
         log.debug(lazymsg('async.mainloop.started'), self.id())
 
         await self._main_loop(ctx, send_ka, routes_per_iteration, send_eor)
+        if self._ends_quietly():
+            await self._finish_last_message()
         self._raise_session_end()
 
     async def _main_loop(self, ctx: PeerContext, send_ka: KA, routes_per_iteration: int, send_eor: bool) -> None:
@@ -1546,7 +1599,8 @@ class Peer:
 
                 # Keepalive handling
                 self.recv_timer.check_ka(message)
-                await send_ka.send_if_needed()
+                if not self.proto.unsent():
+                    await send_ka.send_if_needed()
 
                 # Log statistics changes
                 self._log_changed_statistics()
@@ -1557,12 +1611,9 @@ class Peer:
                     await self._handle_inbound(ctx, message, update_handler, route_refresh_handler)
 
                 # Send outbound messages using async helpers
-                await self._send_operational_messages()
-                await self._send_refresh_messages()
-                new_routes, include_withdraw = await self._send_route_updates(
-                    new_routes, include_withdraw, routes_per_iteration
+                new_routes, include_withdraw, send_eor = await self._send_pending(
+                    new_routes, include_withdraw, send_eor, routes_per_iteration
                 )
-                send_eor = await self._send_eor_messages(send_eor, new_routes)
 
                 # Yield control based on pending work
                 if self._has_pending_work(new_routes, message):
