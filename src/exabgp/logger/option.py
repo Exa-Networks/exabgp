@@ -189,8 +189,10 @@ class option:
                 filename=filename,
                 level=cls.level,
             )
-        except OSError as exc:
-            sys.stderr.write(f'warning: could not open log file {filename!r}: {exc}; falling back to stdout\n')
+        # dictConfig reports a handler it could not build as ValueError, the OSError being its cause
+        except (OSError, ValueError) as exc:
+            reason = exc.__cause__ or exc
+            sys.stderr.write(f'warning: could not open log file {filename!r}: {reason}; falling back to stdout\n')
             cls.destination = 'stdout'
             cls.logger = get_logger(
                 f'ExaBGP stdout {now}',
