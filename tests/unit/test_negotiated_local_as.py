@@ -1,7 +1,11 @@
 """The effective local ASN survives OPEN's AS_TRANS representation."""
 
+import asyncio
+import socket
+
 import pytest
 
+from exabgp.bgp.message import Message
 from exabgp.bgp.message.direction import Direction
 from exabgp.bgp.message.open import ASN, HoldTime, Open, RouterID, Version
 from exabgp.bgp.message.open.asn import AS_TRANS
@@ -12,6 +16,7 @@ from exabgp.bgp.message.update.attribute.collection import AttributeCollection
 from exabgp.bgp.message.update.attribute.localpref import LocalPreference
 from exabgp.bgp.neighbor import Neighbor
 from exabgp.protocol.ip import IPv4
+from exabgp.reactor.protocol import Protocol
 from exabgp.util.enumeration import TriState
 from tests import negotiation
 
@@ -178,3 +183,60 @@ def test_numeric_local_asn4_preserves_default_path_without_peer_support() -> Non
     path = decoded[ASPath.ID]
     assert isinstance(path, ASPath)
     assert path.aspath == (SEQUENCE([ASN(65537)]),)
+
+
+# RFC 5492 3: once a peer refused the capabilities, the next OPEN has none, so its AS_TRANS
+# comes with no four-octet AS capability to say what our AS is.
+
+
+def without_capabilities(neighbor: Neighbor, received: Open) -> Negotiated:
+    """The session our OPEN without a capability makes with this one of the peer."""
+    negotiated = Negotiated(neighbor, Direction.OUT)
+    negotiated.received(received)
+    negotiated.sent(negotiation.open_message(asn=int(AS_TRANS), router_id='192.0.2.1'))
+    return negotiated
+
+
+@pytest.mark.parametrize('confederation,expected', [(0, 4200000001), (4200000099, 4200000099)])
+def test_our_as_is_the_configured_one_when_our_open_has_no_capability(confederation: int, expected: int) -> None:
+    neighbor = negotiation.neighbor(local_as=4200000001, peer_as=65002)
+    neighbor.session.confederation = ASN(confederation)
+
+    negotiated = without_capabilities(neighbor, negotiation.open_message(asn=65002, router_id='192.0.2.2'))
+
+    assert negotiated.local_as == expected
+    assert negotiated.peer_as == 65002
+    assert not negotiated.asn4
+    assert not negotiated.is_ibgp
+
+
+def test_an_automatic_as_is_the_peer_one_when_our_open_has_no_capability() -> None:
+    neighbor = negotiation.neighbor(local_as=0, peer_as=0)
+    received = negotiation.open_message([ASN4(4200000002)], asn=int(AS_TRANS), router_id='192.0.2.2')
+
+    negotiated = without_capabilities(neighbor, received)
+
+    assert negotiated.local_as == 4200000002
+    assert not negotiated.asn4
+
+
+@pytest.mark.asyncio
+async def test_a_four_octet_as_opens_a_session_with_a_peer_which_refused_capabilities() -> None:
+    """What the peer end receives: our OPEN with no parameter, then the KEEPALIVE accepting its own."""
+    peer, _ = negotiation.peer(negotiation.neighbor(local_as=4200000001, peer_as=65002))
+    peer.capabilities_refused = True
+    proto = Protocol(peer)
+    peer.proto = proto
+    theirs = negotiation.connect(proto)
+    agreed = negotiation.negotiated()
+    try:
+        theirs.sendall(negotiation.open_message(asn=65002, router_id='192.0.2.2').pack_message(agreed))
+        # the peer closes there, which ends the session once our answer has gone out
+        theirs.shutdown(socket.SHUT_WR)
+        await asyncio.wait_for(peer._run(), 5.0)
+        sent = negotiation.messages(negotiation.received(theirs))
+    finally:
+        theirs.close()
+
+    assert [kind for kind, _ in sent[:2]] == [Message.CODE.OPEN, Message.CODE.KEEPALIVE]
+    assert sent[0][1] == b'\x04' + AS_TRANS.pack_asn(False) + b'\x00\xb4' + bytes([127, 0, 0, 1]) + b'\x00'

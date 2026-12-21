@@ -182,11 +182,7 @@ class Negotiated:
             Capability.CODE.OPERATIONAL,
         )
 
-        self.local_as = self.sent_open.asn
-        if self.local_as == AS_TRANS:
-            # Our identity does not depend on whether the peer supports four-octet paths.
-            self.local_as = sent_capa.four_octet_asn()
-
+        self.local_as = self._resolved_local_as(sent_capa, recv_capa)
         self.peer_as = self.received_open.asn
         # RFC 6793 4.1: the capability's AS number is used "in lieu of" My Autonomous System,
         # with no condition on what that field holds: AS_TRANS or not, the capability rules
@@ -324,6 +320,26 @@ class Negotiated:
         multiprotocol = capabilities.parsed(Capability.CODE.MULTIPROTOCOL, MultiProtocol)
         assert multiprotocol is not None, 'announced, so present'
         return list(multiprotocol)
+
+    def _resolved_local_as(self, sent_capa: Capabilities, recv_capa: Capabilities) -> ASN:
+        """The AS we speak as, where our OPEN may only say AS_TRANS (RFC 6793 4.2.1).
+
+        Our identity does not depend on whether the peer supports four-octet paths.
+        """
+        assert self.sent_open is not None
+        assert self.received_open is not None
+        if self.sent_open.asn != AS_TRANS:
+            return self.sent_open.asn
+        if sent_capa.announced(Capability.CODE.FOUR_BYTES_ASN):
+            return sent_capa.four_octet_asn()
+        # the OPEN retried without capabilities (RFC 5492 3) can not say which AS it stands for
+        configured = self.neighbor.session.open_asn()
+        if configured:
+            return configured
+        # local-as auto: ours is the peer's, taken from its OPEN as Protocol.new_open does
+        if recv_capa.announced(Capability.CODE.FOUR_BYTES_ASN):
+            return recv_capa.four_octet_asn()
+        return self.received_open.asn
 
     def _negotiate_role(self, sent_capa: Capabilities, recv_capa: Capabilities) -> None:
         self.role = sent_capa.role()
