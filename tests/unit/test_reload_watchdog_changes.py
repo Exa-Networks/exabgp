@@ -17,6 +17,7 @@ PLAIN = f'route {PREFIX} next-hop 192.0.2.1'
 DOG = f'{PLAIN} watchdog dog'
 HELD = f'{DOG} withdraw'
 CAT = f'{PLAIN} watchdog cat'
+OTHER = 'route 10.0.9.0/24 next-hop 192.0.2.1'
 
 NEIGHBOR = """
 neighbor 127.0.0.2 {
@@ -142,3 +143,14 @@ def test_an_unchanged_reload_leaves_what_a_helper_gave_a_watchdog() -> None:
     assert session.give(f'{DOG} med 7 withdraw') == {PREFIX}
     assert session.reload(PLAIN) == {PREFIX}
     assert session.rib.owned_indexes('helper')
+
+
+@pytest.mark.parametrize('after', [HELD, OTHER], ids=['withdrawn', 'removed'])
+def test_without_adj_rib_out_what_the_watchdog_announced_is_withdrawn(after: str) -> None:
+    """Nothing says then what was sent: `withdraw` in the configuration does not say it was not."""
+    before = CAT if after == HELD else HELD
+    session = Session(f'{before}; }} adj-rib-out false; static {{ {OTHER}')
+    session.announce()
+    assert PREFIX in session.reload(before + f'; }} adj-rib-out false; static {{ {OTHER}')
+    left = session.reload(f'{after}; }} adj-rib-out false; static {{ {OTHER}')
+    assert PREFIX not in left

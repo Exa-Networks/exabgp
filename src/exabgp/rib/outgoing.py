@@ -420,11 +420,16 @@ class OutgoingRIB(Cache):
 
         for index in list(indexed):
             route = indexed.pop(index)
-            family = route.nlri.family().afi_safi()
-            was_announced = index in self._seen.get(family, {}) or index in self._new_nlri
-            was_withdrawn = self._clear_watchdog(index)
-            if was_announced or not was_withdrawn:
+            announced = self._may_be_announced(route)
+            if not self._clear_watchdog(index) or announced:
                 self.del_from_rib(route)
+
+    def _may_be_announced(self, route: Route) -> bool:
+        """Whether the peer has the route, or is to: with no adj-rib-out kept, nothing says it has not."""
+        if not self.cache:
+            return True
+        index = route.index()
+        return index in self._seen.get(route.nlri.family().afi_safi(), {}) or index in self._new_nlri
 
     def _reload_watchdog(self, previous: Route, route: Route) -> None:
         """Obey a configuration which changed the watchdog of a route, or how it starts.
@@ -444,7 +449,7 @@ class OutgoingRIB(Cache):
             routes.get('+', {}).pop(index, None)
         if index in self._owner:
             return  # what the peer has is a helper's, which the configuration does not withdraw
-        if index in self._seen.get(route.nlri.family().afi_safi(), {}) or index in self._new_nlri:
+        if self._may_be_announced(route):
             self.del_from_rib(route)
 
     def add_to_rib_watchdog(self, route: Route, owner: str = '', *, force: bool = False) -> bool:
