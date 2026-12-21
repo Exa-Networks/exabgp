@@ -90,7 +90,7 @@ class PipedHelper:
     def lines(self) -> list[str]:
         """Every line written to the helper since the last call."""
         try:
-            return os.read(self._reader, PIPE_READ_SIZE).decode('ascii').splitlines()
+            return os.read(self._reader, PIPE_READ_SIZE).decode('utf-8').splitlines()
         except BlockingIOError:
             return []
 
