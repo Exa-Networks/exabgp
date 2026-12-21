@@ -72,6 +72,16 @@ class Cache:
         for family in requested_families:
             yield from list(self._seen.get(family, {}).values())
 
+    def announced_at(self, index: bytes) -> Route | None:
+        """The cached route with this index, among the families cached_routes() yields."""
+        if not self.enabled:
+            return None
+        for family in self.families:
+            route = self._seen.get(family, {}).get(index)
+            if route is not None:
+                return route
+        return None
+
     def in_cache(self, route: Route) -> bool:
         """Check if route is already in cache (for announce deduplication).
 

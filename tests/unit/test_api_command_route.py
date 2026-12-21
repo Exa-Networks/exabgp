@@ -259,6 +259,42 @@ def test_clear_keeps_the_index_of_a_route_its_watchdog_holds_back(daemon: Daemon
     assert daemon.announced(FIRST) == ['10.9.4.0/24']
 
 
+@pytest.mark.parametrize('nexthop', ['1.2.3.4', 'self'])
+def test_remove_by_the_index_listed_for_a_route_announced(daemon: Daemon, nexthop: str) -> None:
+    """`routes list` gives an index for every route, and only one `routes add` gave was taken."""
+    daemon.send(f'peer * announce route 10.9.5.0/24 next-hop {nexthop}')
+    ((listed,),) = answer(daemon.send(f'peer {FIRST} routes list'))
+    lines = daemon.send(f'peer {FIRST} routes remove index {listed["index"]}')
+    assert answer(lines) == [{'removed': True, 'index': listed['index']}]
+    assert lines[-1] == 'done'
+    # from the neighbor named, and it alone
+    assert daemon.announced(FIRST) == []
+    assert daemon.announced(SECOND) == ['10.9.5.0/24']
+
+    lines = daemon.send(f'peer {FIRST} routes remove index {listed["index"]}')
+    assert answer(lines) == [{'removed': False, 'index': listed['index']}]
+    assert lines[-1] == 'error'
+
+
+def test_remove_by_index_of_a_route_added_to_another_neighbor(daemon: Daemon) -> None:
+    (added,) = answer(daemon.send(f'peer {FIRST} routes add route 10.9.6.0/24 next-hop 1.2.3.4'))
+    daemon.send(f'peer {SECOND} announce route 10.9.6.0/24 next-hop 1.2.3.4')
+    lines = daemon.send(f'peer {SECOND} routes remove index {added["index"]}')
+    assert answer(lines) == [{'removed': True, 'index': added['index']}]
+    assert daemon.announced(SECOND) == []
+    # the one added is untouched, index included
+    assert daemon.announced(FIRST) == ['10.9.6.0/24']
+    assert answer(daemon.send(f'peer {FIRST} routes remove index {added["index"]}'))[0]['removed'] is True
+
+
+def test_remove_by_index_takes_the_routes_added_before_those_announced(daemon: Daemon) -> None:
+    (added,) = answer(daemon.send(f'peer {FIRST} routes add route 10.9.7.0/24 next-hop 1.2.3.4'))
+    daemon.send(f'peer {SECOND} announce route 10.9.7.0/24 next-hop 1.2.3.4')
+    daemon.send(f'peer * routes remove index {added["index"]}')
+    assert daemon.announced(FIRST) == []
+    assert daemon.announced(SECOND) == ['10.9.7.0/24']
+
+
 def test_remove_of_an_index_which_is_not_there(daemon: Daemon) -> None:
     (added,) = answer(daemon.send('peer * routes add route 10.0.0.0/24 next-hop 1.2.3.4'))
     daemon.send(f'peer * routes remove index {added["index"]}')

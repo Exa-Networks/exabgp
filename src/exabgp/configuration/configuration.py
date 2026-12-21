@@ -274,6 +274,27 @@ class _Configuration:
         Returns:
             True if route was found and withdrawn from at least one peer
         """
+        return self._withdraw_stored_index(peers, index) or self._withdraw_announced_index(peers, index)
+
+    def _withdraw_announced_index(self, peers: list[str], index: bytes) -> bool:
+        """Withdraw the route with this index from the peers announcing it, however it was given.
+
+        `routes list` gives the index of every route of the adj-rib-out, those which were not
+        announced by index included.
+        """
+        result = False
+        peer_set = set(peers)
+        for neighbor_name, neighbor in self.neighbors.items():
+            if neighbor_name not in peer_set:
+                continue
+            route = neighbor.rib.outgoing.announced_at(index)
+            if route is not None:
+                neighbor.rib.outgoing.del_from_rib(_withdrawable(neighbor, route))
+                result = True
+        return result
+
+    def _withdraw_stored_index(self, peers: list[str], index: bytes) -> bool:
+        """Withdraw the route stored under this index from the peers it was announced to by index."""
         route = self.get_route(index)
         if route is None:
             return False
