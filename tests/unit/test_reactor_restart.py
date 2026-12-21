@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+from exabgp.bgp.fsm import FSM
+from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.refresh import RouteRefresh
 from exabgp.configuration.configuration import Configuration
 from exabgp.logger.option import option
@@ -17,6 +19,7 @@ from exabgp.protocol.family import AFI, SAFI, Family
 from exabgp.protocol.ip import IP
 from exabgp.reactor.api.processes import Processes
 from exabgp.reactor.loop import Reactor
+from exabgp.reactor.protocol import Protocol
 from exabgp.rib import RIB
 
 
@@ -34,6 +37,7 @@ def _neighbor_block(
     local_ip: str = '127.0.0.1',
     hold_time: int = 180,
     listen: int = 0,
+    passive: bool = True,
     shutdown: bool = False,
     manual_eor: bool = False,
     static_prefix: str = '',
@@ -45,7 +49,7 @@ def _neighbor_block(
         '    local-as 65001;',
         '    peer-as 65002;',
         f'    hold-time {hold_time};',
-        '    passive true;',
+        f'    passive {"true" if passive else "false"};',
         '    family { ipv4 unicast; }',
     ]
     if listen:
@@ -132,6 +136,8 @@ class TestReactorRestart(unittest.TestCase):
         (key,) = reactor.configuration.neighbors.keys()
         peer = reactor._peers[key]
         old_neighbor = peer.neighbor
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
 
         updated = _neighbor_block('127.0.0.2', hold_time=90, manual_eor=True, static_prefix='10.0.2.0/24')
         config_path.write_text(updated, encoding='utf-8')
@@ -184,15 +190,17 @@ class TestReactorRestart(unittest.TestCase):
         self.assertEqual(_bound(reactor), {('127.0.0.1', global_port), ('127.0.0.1', port_b)})
 
     def test_restart_applies_shutdown_true_with_administrative_shutdown(self) -> None:
-        """Enabling shutdown before restart must disable the peer with Cease (6, 2)."""
-        initial = _neighbor_block('127.0.0.2', shutdown=False)
+        """Enabling shutdown alongside config edits must keep Cease (6, 2) and operator flag."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, shutdown=False)
         reactor, config_path, _ = self._build_reactor(initial)
 
         (key,) = reactor.configuration.neighbors.keys()
         peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
         self.assertFalse(peer.disabled())
 
-        config_path.write_text(_neighbor_block('127.0.0.2', shutdown=True), encoding='utf-8')
+        config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, shutdown=True), encoding='utf-8')
 
         reactor.restart()
 
@@ -200,7 +208,9 @@ class TestReactorRestart(unittest.TestCase):
         self.assertIsNotNone(peer._teardown)
         assert peer._teardown is not None
         self.assertEqual((peer._teardown.code, peer._teardown.subcode), (6, 2))
+        self.assertTrue(peer._teardown_by_operator)
         self.assertIs(peer.neighbor, reactor.configuration.neighbors[key])
+        self.assertEqual(int(peer.neighbor.hold_time), 90)
 
     def test_restart_applies_shutdown_false_re_enabling_disabled_peer(self) -> None:
         """Clearing shutdown before restart must enable the peer with the new Neighbor."""
@@ -228,6 +238,8 @@ class TestReactorRestart(unittest.TestCase):
         (key,) = reactor.configuration.neighbors.keys()
         peer = reactor._peers[key]
         old_neighbor = peer.neighbor
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
 
         reactor.restart()
 
@@ -237,6 +249,89 @@ class TestReactorRestart(unittest.TestCase):
         self.assertIsNotNone(peer._teardown)
         assert peer._teardown is not None
         self.assertEqual((peer._teardown.code, peer._teardown.subcode), (6, 3))
+
+    def test_restart_updates_unconnected_passive_peer_immediately_without_teardown(self) -> None:
+        """An unconnected passive peer must swap Neighbor immediately with no pending teardown."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, manual_eor=True)
+        reactor, config_path, _ = self._build_reactor(initial)
+
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+
+        config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, manual_eor=True), encoding='utf-8')
+
+        reactor.restart()
+
+        new_neighbor = reactor.configuration.neighbors[key]
+        self.assertIs(peer.neighbor, new_neighbor)
+        self.assertEqual(int(peer.neighbor.hold_time), 90)
+        self.assertIsNone(peer._neighbor)
+        self.assertIsNone(peer._teardown)
+
+        family = Family(AFI.ipv4, SAFI.unicast)
+        refresh = RouteRefresh.make_route_refresh(AFI.ipv4, SAFI.unicast)
+        self.assertTrue(reactor.configuration.inject_eor([key], family))
+        self.assertTrue(reactor.configuration.inject_refresh([key], [refresh]))
+        self.assertEqual(len(peer.neighbor.eor), 1)
+        self.assertEqual(len(peer.neighbor.refresh), 1)
+
+    def test_reload_passive_to_active_makes_peer_active_immediately(self) -> None:
+        """Switching passive true -> false on an idle peer must take effect without waiting for a connection."""
+        initial = _neighbor_block('127.0.0.2', passive=True)
+        reactor, config_path, _ = self._build_reactor(initial)
+
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        self.assertNotIn(key, reactor.active_peers())
+
+        config_path.write_text(_neighbor_block('127.0.0.2', passive=False), encoding='utf-8')
+
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+
+        self.assertIs(peer.neighbor, reactor.configuration.neighbors[key])
+        self.assertFalse(peer.neighbor.session.passive)
+        self.assertIsNone(peer._teardown)
+        self.assertIn(key, reactor.active_peers())
+
+    def test_restart_preserves_api_disabled_peer(self) -> None:
+        """A peer disabled via API (shutdown false in config) keeps its (6, 2) teardown across restart."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, shutdown=False)
+        reactor, config_path, _ = self._build_reactor(initial)
+
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.disable(Notify(6, 2, 'maintenance'))
+
+        config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, shutdown=False), encoding='utf-8')
+
+        reactor.restart()
+
+        self.assertTrue(peer.disabled())
+        self.assertIsNotNone(peer._teardown)
+        assert peer._teardown is not None
+        self.assertEqual((peer._teardown.code, peer._teardown.subcode), (6, 2))
+        self.assertIs(peer.neighbor, reactor.configuration.neighbors[key])
+        self.assertEqual(int(peer.neighbor.hold_time), 90)
+
+    def test_restart_resets_backoff_delay_on_unconnected_active_peer(self) -> None:
+        """Restarting an unconnected active peer swaps Neighbor immediately and resets backoff delay."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
+        reactor, config_path, _ = self._build_reactor(initial)
+
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer._delay.increase()
+        peer._delay.increase()
+        self.assertGreater(peer._delay._next, 0)
+
+        config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, passive=False), encoding='utf-8')
+
+        reactor.restart()
+
+        self.assertIs(peer.neighbor, reactor.configuration.neighbors[key])
+        self.assertEqual(int(peer.neighbor.hold_time), 90)
+        self.assertIsNone(peer._teardown)
+        self.assertEqual(peer._delay._next, 0)
 
     def test_restart_invalid_config_preserves_running_peers_and_listeners(self) -> None:
         """A syntax error during restart must leave existing peers and sockets untouched."""

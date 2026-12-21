@@ -562,7 +562,7 @@ class Peer:
         self._neighbor = restart_neighbor
         self._delay.reset()
 
-    def reconfigure(self, restart_neighbor: Neighbor | None = None) -> None:
+    def reconfigure(self, restart_neighbor: Neighbor | None = None, *, reset_delay: bool = False) -> None:
         # we want to update the route which were in the configuration file
         self._neighbor = restart_neighbor
         # Update self.neighbor immediately so API processes see the new configuration
@@ -579,6 +579,8 @@ class Peer:
                 self.neighbor.rib.outgoing.replace_reload(previous, current)
                 restart_neighbor.previous = None
                 self._neighbor = None  # Prevent double-processing when peer connects
+        if reset_delay:
+            self._delay.reset()
 
     def _announce_up_to_the_api(self) -> None:
         if not (self.neighbor.api and self.neighbor.api['neighbor-changes']):
@@ -598,6 +600,10 @@ class Peer:
 
     def disabled(self) -> bool:
         return self._disable is not None
+
+    def has_session(self) -> bool:
+        """Whether a TCP connection or connection attempt is currently active."""
+        return self.proto is not None or (self._session_task is not None and not self._session_task.done())
 
     def disable(self, notify: Notify) -> None:
         """Close the session with `notify` and do not open another until enable().

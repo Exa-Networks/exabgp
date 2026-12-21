@@ -780,20 +780,28 @@ class Reactor:
                 self._peers[key] = Peer(neighbor, self)
             else:
                 peer = self._peers[key]
-                was_shutdown = peer.neighbor.shutdown
                 self._reload_shutdown(peer, neighbor)
-                # Keep a disabled peer's (6, 2) teardown intact and avoid scheduling a (6, 3)
-                # teardown on a disabled peer being enabled with no active session.
-                keep_without_teardown = peer.disabled() or (
-                    was_shutdown and not neighbor.shutdown and peer.proto is None
-                )
-                if not keep_without_teardown and (reestablish_all or peer.neighbor != neighbor):
-                    log.debug(lazymsg('peer.modified key={key} action=reestablish', key=key), 'reactor')
+                # Keep a disabled peer's (6, 2) teardown intact; and when no session is
+                # active, swap the Neighbor directly via reconfigure() instead of leaving
+                # a stale Neighbor and a pending (6, 3) teardown for the next connection.
+                modified = peer.neighbor != neighbor
+                if not peer.disabled() and peer.has_session() and (reestablish_all or modified):
+                    event = (
+                        'peer.modified key={key} action=reestablish'
+                        if modified
+                        else 'peer.restarting key={key} action=reestablish'
+                    )
+                    log.debug(lazymsg(event, key=key), 'reactor')
                     peer.reestablish(neighbor)
                 else:
                     # finding what route changed and sending the delta is not obvious
-                    log.debug(lazymsg('peer.unchanged key={key} action=reconfigure', key=key), 'reactor')
-                    peer.reconfigure(neighbor)
+                    event = (
+                        'peer.modified key={key} action=reconfigure'
+                        if modified
+                        else 'peer.unchanged key={key} action=reconfigure'
+                    )
+                    log.debug(lazymsg(event, key=key), 'reactor')
+                    peer.reconfigure(neighbor, reset_delay=not peer.disabled() and (reestablish_all or modified))
             for ip in self._ips:
                 if ip.afi == neighbor.session.peer_address.afi:
                     self.listener.listen_on(
