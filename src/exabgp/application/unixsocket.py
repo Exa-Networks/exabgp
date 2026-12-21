@@ -734,10 +734,11 @@ class Control:
     def _forward_lines(self, source: int, writer: Callable[[bytes], int]) -> None:
         """Hand each complete line held for source to writer, until one is not taken."""
         while b'\n' in self._store[source]:
-            line, rest = self._store[source].split(b'\n', 1)
+            line, _ = self._store[source].split(b'\n', 1)
             sent = writer(line + b'\n')
             if sent:
-                self._store[source] = rest
+                # not always the whole line: a socket takes what its buffer has room for
+                self._store[source] = self._store[source][sent:]
                 continue
             break
 

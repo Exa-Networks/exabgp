@@ -77,8 +77,11 @@ class Helper:
         self.process.stdin.write(data)
         self.process.stdin.flush()
 
-    def connect(self) -> socket.socket:
+    def connect(self, send_buffer: int = 0) -> socket.socket:
+        """A new client, for which the helper may be given a smaller buffer than the system's."""
         ours, theirs = socket.socketpair()
+        if send_buffer:
+            theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, send_buffer)
         socket.send_fds(self._listening, [b'c'], [theirs.fileno()])
         ours.settimeout(TIMEOUT)
         # theirs stays open here too: macOS ends a socket whose last descriptor is in transit
