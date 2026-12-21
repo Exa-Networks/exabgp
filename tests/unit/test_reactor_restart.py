@@ -1692,9 +1692,7 @@ class TestReactorRestart(unittest.TestCase):
             peer.reconfigure(new_neighbor)
             return fake_message
 
-        async def fake_handle(
-            call_ctx: Any, message: Any, update_handler: Any, route_refresh_handler: Any
-        ) -> None:
+        async def fake_handle(call_ctx: Any, message: Any, update_handler: Any, route_refresh_handler: Any) -> None:
             seen_ctx_neighbor.append(call_ctx.neighbor)
             peer._teardown = Notify(6, 4)
 
