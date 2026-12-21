@@ -288,6 +288,9 @@ class Peer:
                     self.id(),
                 )
         self.fsm.change(FSM.IDLE)
+        # An API command sent with sync waits for this session to flush, which it never will
+        # now, and the reactor waits with it. Its routes stay in the RIB for the next session.
+        self.neighbor.rib.outgoing.fire_flush_callbacks()
 
         self.stats.update(
             {
