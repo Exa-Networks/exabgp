@@ -363,12 +363,7 @@ class OutgoingRIB(Cache):
                     continue
                 self.add_to_rib_watchdog(route, owner='', force=True)
             else:
-                old_wd = prev.attributes.watchdog()
-                new_wd = route.attributes.watchdog()
-                if (old_wd.name if old_wd else None) != (new_wd.name if new_wd else None) or bool(
-                    prev.attributes.withdraw()
-                ) != bool(route.attributes.withdraw()):
-                    self.add_to_rib_watchdog(route, owner='', force=True)
+                self._reload_watchdog(prev, route)
 
         for index in list(indexed):
             route = indexed.pop(index)
@@ -377,6 +372,25 @@ class OutgoingRIB(Cache):
             was_withdrawn = self._clear_watchdog(index)
             if was_announced or not was_withdrawn:
                 self.del_from_rib(route)
+
+    def _reload_watchdog(self, previous: Route, route: Route) -> None:
+        """Obey a configuration which changed the watchdog of a route, or how it starts.
+
+        Only what the configuration said before tells: the watchdog may have announced since a
+        route which starts withdrawn, and reading that again is not a change.
+        """
+        was, now = previous.attributes.watchdog(), route.attributes.watchdog()
+        same_watchdog = (was.name if was else None) == (now.name if now else None)
+        if same_watchdog and previous.attributes.withdraw() == route.attributes.withdraw():
+            return
+        self.add_to_rib_watchdog(route, owner='', force=True)
+        if not now or not route.attributes.withdraw():
+            return
+        index = route.index()
+        for routes in self._watchdog.values():
+            routes.get('+', {}).pop(index, None)
+        if index in self._seen.get(route.nlri.family().afi_safi(), {}) or index in self._new_nlri:
+            self.del_from_rib(route)
 
     def add_to_rib_watchdog(self, route: Route, owner: str = '', *, force: bool = False) -> bool:
         """Add a route, unless it names a watchdog and asks to start withdrawn: hold it then."""
@@ -396,11 +410,8 @@ class OutgoingRIB(Cache):
             else:
                 self._watchdog_owner.pop(index, None)
             if withdraw:
-                self._watchdog.setdefault(name, {}).get('+', {}).pop(index, None)
-                self._watchdog[name].setdefault('-', {})[index] = route
-                family = route.nlri.family().afi_safi()
-                if index in self._seen.get(family, {}) or index in self._new_nlri:
-                    self.del_from_rib(route)
+                # one its watchdog announced is left as it is: `withdraw` is how a route starts
+                self._watchdog.setdefault(name, {}).setdefault('-', {})[index] = route
                 return True
             self._watchdog.setdefault(name, {}).get('-', {}).pop(index, None)
             self._watchdog[name].setdefault('+', {})[index] = route
