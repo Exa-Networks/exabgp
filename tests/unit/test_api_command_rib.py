@@ -182,6 +182,71 @@ def test_api_4_flush_and_clear(text_daemon: Daemon) -> None:
     assert text_daemon.send('clear adj-rib in') == ['done']
 
 
+def test_api_4_flush_out_of_the_neighbor_named_first(text_daemon: Daemon) -> None:
+    """5.0 takes the neighbor in front of these commands too, as its help says: it was refused.
+
+    It flushes an established session, and answers error when there is none, as 5.0 did.
+    """
+    populate(text_daemon, api_4=True)
+    for address in (FIRST, SECOND):
+        text_daemon.neighbor(address).rib.outgoing.reset()
+        assert not text_daemon.neighbor(address).rib.outgoing.pending()
+    assert text_daemon.send(f'neighbor {FIRST} flush adj-rib out') == ['error']
+    text_daemon.establish()
+    assert text_daemon.send(f'neighbor {FIRST} flush adj-rib out') == ['done']
+    assert text_daemon.neighbor(FIRST).rib.outgoing.pending()
+    assert not text_daemon.neighbor(SECOND).rib.outgoing.pending()
+
+
+@pytest.mark.parametrize('command', ['clear adj-rib out', 'clear adj-rib'])
+def test_api_4_clear_out_of_the_neighbor_named_first(text_daemon: Daemon, command: str) -> None:
+    """With no direction 5.0 clears the adj-rib-out."""
+    populate(text_daemon, api_4=True)
+    assert text_daemon.send(f'neighbor {SECOND} {command}') == ['done']
+    assert text_daemon.announced(SECOND) == []
+    assert len(text_daemon.announced(FIRST)) == 3
+
+
+def test_api_4_clear_out_honours_the_rest_of_the_selector(text_daemon: Daemon) -> None:
+    populate(text_daemon, api_4=True)
+    assert text_daemon.send(f'neighbor {FIRST} peer-as 65002 clear adj-rib out') == ['error']
+    assert text_daemon.send(f'neighbor {FIRST} peer-as 65001 clear adj-rib out') == ['done']
+    assert text_daemon.announced(FIRST) == []
+    assert text_daemon.announced(SECOND) == ['10.0.0.0/24']
+
+
+def test_api_4_clear_in_of_the_neighbor_named_first(text_daemon: Daemon) -> None:
+    daemon = text_daemon
+    for address in (FIRST, SECOND):
+        daemon.neighbor(address).rib.incoming.cache = True
+        daemon.send(f'neighbor {address} announce route 10.5.0.0/24 next-hop 1.2.3.4')
+        (route,) = daemon.neighbor(address).rib.outgoing.cached_routes(None)
+        daemon.neighbor(address).rib.incoming.update_cache(route)
+    assert daemon.send(f'neighbor {FIRST} clear adj-rib in') == ['done']
+    assert received(daemon, FIRST) == []
+    assert received(daemon, SECOND) == ['10.5.0.0/24']
+    # the adj-rib-out is another matter
+    assert daemon.announced(FIRST) == ['10.5.0.0/24']
+
+
+@pytest.mark.parametrize(
+    'command',
+    [
+        'neighbor 127.0.0.99 flush adj-rib out',
+        'neighbor 127.0.0.99 clear adj-rib out',
+        f'neighbor {FIRST} flush adj-rib',
+        f'neighbor {FIRST} flush adj-rib in',
+        f'neighbor {FIRST} flush',
+        f'neighbor {FIRST} clear',
+        f'neighbor {FIRST} show adj-rib out',
+    ],
+)
+def test_api_4_flush_and_clear_which_5_0_refused(text_daemon: Daemon, command: str) -> None:
+    populate(text_daemon, api_4=True)
+    assert text_daemon.send(command) == ['error']
+    assert text_daemon.announced(SECOND) == ['10.0.0.0/24']
+
+
 def test_flush_and_clear_with_no_peer_are_refused() -> None:
     daemon = Daemon(
         """

@@ -265,6 +265,9 @@ def _dispatch_neighbor_v4(
             raise NoMatchingPeers(command)
         return (neighbor_cmd.disable if action == 'disable' else neighbor_cmd.enable), peers, action_args
 
+    if action in ('flush', 'clear'):
+        return _dispatch_rib_v4(command, remaining_parts, peers, reactor)
+
     if action == 'delete':
         if not peers:
             raise NoMatchingPeers(command)
@@ -281,6 +284,38 @@ def _dispatch_neighbor_v4(
         return _dispatch_withdraw_v4(command, remaining_parts, peers, announce_cmd, watchdog_cmd)
 
     raise UnknownCommand(command)
+
+
+def _dispatch_rib_v4(
+    command: str,
+    parts: list[str],
+    peers: list[str],
+    reactor: Reactor,
+) -> tuple[Handler, list[str], str]:
+    """Dispatch `flush adj-rib out` and `clear adj-rib [in|out]` for the peers named before it (v4).
+
+    As 5.0 had them: only an established session is flushed, and a clear which does not say
+    `in` is of the adj-rib-out. What follows is not passed on, 5.0 did not read it either.
+
+    parts: ['flush' | 'clear', 'adj-rib', ...]
+    """
+    from exabgp.reactor.api.command import rib as rib_cmd
+
+    if len(parts) < 2 or parts[1] != 'adj-rib':
+        raise UnknownCommand(command)
+
+    if parts[0] == 'flush':
+        if len(parts) < 3 or parts[2] != 'out':
+            raise UnknownCommand(command)
+        established = set(reactor.established_peers())
+        peers = [peer for peer in peers if peer in established]
+        if not peers:
+            raise NoMatchingPeers(command)
+        return rib_cmd.flush_adj_rib_out, peers, 'out'
+
+    if not peers:
+        raise NoMatchingPeers(command)
+    return rib_cmd.clear_adj_rib, peers, 'in' if 'in' in parts[2:] else 'out'
 
 
 def _dispatch_announce_v4(
