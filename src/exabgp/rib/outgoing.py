@@ -421,6 +421,8 @@ class OutgoingRIB(Cache):
                 # one its watchdog announced is left as it is: `withdraw` is how a route starts
                 self._watchdog.setdefault(name, {}).setdefault('-', {})[index] = route
                 return True
+            # the copy held withdrawn is the older one: the watchdog, announced next, would send
+            # it over this one
             self._watchdog.setdefault(name, {}).get('-', {}).pop(index, None)
             self._watchdog[name].setdefault('+', {})[index] = route
         elif not owner:
@@ -446,7 +448,8 @@ class OutgoingRIB(Cache):
         if watchdog in self._watchdog:
             for route in list(self._watchdog[watchdog].get('+', {}).values()):
                 self.del_from_rib(route)
-                self._watchdog[watchdog].setdefault('-', {})[route.index()] = route
+                # a copy held withdrawn beside the one announced came after it, with a reload
+                self._watchdog[watchdog].setdefault('-', {}).setdefault(route.index(), route)
                 self._watchdog[watchdog]['+'].pop(route.index())
 
     def del_from_rib(self, route: Route) -> None:
