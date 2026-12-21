@@ -23,6 +23,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 @dataclass
@@ -41,6 +42,15 @@ class CommandStats:
         if total == 0:
             return 1.0  # Assume success if no data
         return self.success_count / total
+
+
+# what is kept of each command in the history file
+STATS: dict[str, type | tuple[type, ...]] = {
+    'count': int,
+    'last_used': (int, float),
+    'success_count': int,
+    'failure_count': int,
+}
 
 
 class HistoryTracker:
@@ -176,22 +186,16 @@ class HistoryTracker:
 
         try:
             with open(self._history_path, 'r') as f:
-                data = json.load(f)
-
-            # Parse command stats
-            commands = data.get('commands', {})
-            for cmd, stats in commands.items():
-                self._stats[cmd] = CommandStats(
-                    count=stats.get('count', 0),
-                    last_used=stats.get('last_used', 0.0),
-                    success_count=stats.get('success_count', 0),
-                    failure_count=stats.get('failure_count', 0),
-                )
+                self._stats = self._parse_history(json.load(f))
 
             # Auto-cleanup old entries
             self._cleanup_old_entries()
 
-        except (json.JSONDecodeError, OSError, KeyError):
+        except (ValueError, TypeError, RecursionError) as exc:
+            # not JSON, not text, or JSON which is not a history
+            self._put_aside(self._history_path, exc)
+
+        except OSError:
             # Corrupted history file - delete and start fresh
             # The delete is housekeeping, not the recovery: starting from no statistics
             # is what makes the session work again, and the first command recorded
@@ -199,6 +203,34 @@ class HistoryTracker:
             with contextlib.suppress(OSError):
                 self._history_path.unlink()
             self._stats = {}
+
+    @staticmethod
+    def _parse_history(data: Any) -> dict[str, CommandStats]:
+        """The statistics held in the file, TypeError when it does not hold what we write."""
+        commands = data.get('commands', {}) if isinstance(data, dict) else None
+        if not isinstance(commands, dict):
+            raise TypeError('it does not hold commands')
+        parsed: dict[str, CommandStats] = {}
+        for command, stats in commands.items():
+            if not isinstance(stats, dict) or not all(
+                isinstance(stats.get(name, 0), kind) for name, kind in STATS.items()
+            ):
+                raise TypeError(f'the statistics of {command!r} are not numbers')
+            parsed[command] = CommandStats(**{name: stats[name] for name in STATS if name in stats})
+        return parsed
+
+    def _put_aside(self, path: Path, reason: Exception) -> None:
+        """Start from no statistics, and keep the file which could not be used, saying where."""
+        self._stats = {}
+        aside = path.with_suffix('.json.corrupt')
+        try:
+            path.replace(aside)
+            sys.stderr.write(f'could not use the CLI history file, kept as {aside}: {reason}\n')
+        except OSError as exc:
+            # the next command recorded would overwrite it: record none
+            self.enabled = False
+            sys.stderr.write(f'could not use the CLI history file {path}: {reason}, nor rename it: {exc}\n')
+        sys.stderr.flush()
 
     def _save_history(self) -> None:
         """Save history to disk."""
