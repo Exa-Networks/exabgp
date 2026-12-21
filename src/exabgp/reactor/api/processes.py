@@ -278,6 +278,14 @@ class Processes:
         """The helpers which are gone for good: never started, or ended and not respawned."""
         return sorted(set(self._broken) | set(self._ended))
 
+    def _mark_broken(self, process: str) -> None:
+        """Record a helper which could not be started or written to, until it is started again.
+
+        Once however often it fails: one alive with its stdin closed fails every write.
+        """
+        if process not in self._broken:
+            self._broken.append(process)
+
     def _on_exit(self, process: str) -> tuple[str, str]:
         """What to do with the routes of a helper which exited, and why.
 
@@ -704,16 +712,19 @@ class Processes:
                 self._ack[process] = configuration.get('ack', self._default_ack)
 
                 self._spawn(process, run, self._child_environment(process, configuration))
-                # a reload may start again a helper which had ended
+                # it runs, whatever became of the one before it: a reload may start again a helper
+                # which had ended, and a peer which starts is stopped while a helper is broken
                 if process in self._ended:
                     self._ended.remove(process)
+                if process in self._broken:
+                    self._broken.remove(process)
 
                 log.debug(lazymsg('process.forked process={p}', p=process), 'processes')
 
                 self._restart[process] = self._configuration[process]['respawn']
 
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:
-            self._broken.append(process)
+            self._mark_broken(process)
             log.debug(lazymsg('could not start process {p}', p=process), 'processes')
             log.debug(lazymsg('reason: {e}', e=exc), 'processes')
 
@@ -1189,7 +1200,7 @@ class Processes:
                     )
             except OSError as exc:
                 if exc.errno == errno.EPIPE:
-                    self._broken.append(process)
+                    self._mark_broken(process)
                     log.debug(lazymsg('process.write.failed process={p} reason=broken_pipe', p=process), 'processes')
                     raise ProcessError from None
                 elif exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
@@ -1215,7 +1226,7 @@ class Processes:
                     continue
                 else:
                     # Unexpected error
-                    self._broken.append(process)
+                    self._mark_broken(process)
                     log.debug(
                         lazymsg('process.write.error process={p} error={e}', p=process, e=errstr(exc)),
                         'processes',
@@ -1300,7 +1311,7 @@ class Processes:
                     self._write_queue[process] = collections.deque()
                 self._write_queue[process].append(data[written:])
         except OSError as exc:
-            self._broken.append(process)
+            self._mark_broken(process)
             if exc.errno == errno.EAGAIN or exc.errno == errno.EWOULDBLOCK:
                 # Buffer full - queue for later
                 if process not in self._write_queue:
@@ -1421,13 +1432,13 @@ class Processes:
             return
         if exc.errno == errno.EPIPE:
             # Broken pipe - process died
-            self._broken.append(process_name)
+            self._mark_broken(process_name)
             log.debug(lazymsg('async.write.failed process={p} reason=broken_pipe', p=process_name), 'processes')
             self._pipe_full_since.pop(process_name, None)
             del self._write_queue[process_name]
             return
         # Other error
-        self._broken.append(process_name)
+        self._mark_broken(process_name)
         log.debug(
             lazymsg('async.queue.flush.error process={pn} error={e}', pn=process_name, e=errstr(exc)),
             'processes',
