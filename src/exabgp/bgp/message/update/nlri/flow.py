@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from copy import copy
 from struct import pack
 from typing import (
     TYPE_CHECKING,
@@ -1465,6 +1466,19 @@ class Flow(NLRI):
             return self.index()
         return bytes(Family.index(self)) + self._route_key()
 
+    def carries_path_info(self) -> bool:
+        return self.addpath is not PathInfo.DISABLED
+
+    def with_path_info(self, path_info: PathInfo) -> Self:
+        assert self.carries_path_info(), 'only a route holding a Path Identifier has one to replace'
+        assert path_info is not PathInfo.DISABLED, 'a replacement is a Path Identifier'
+        new = copy(self)
+        # a copy shares the lists of rules, and add() on one flow would change the other
+        new._rules_cache = {ID: list(rules) for ID, rules in self.rules.items()}
+        new.addpath = path_info
+        assert new.prefix_index() == self.prefix_index(), 'only the Path Identifier changes'
+        return new
+
     def _rules(self) -> str:
         string: list[str] = []
         for index in sorted(self.rules):
@@ -1494,7 +1508,7 @@ class Flow(NLRI):
     def _fresh(self) -> Self:
         return type(self)(self._packed, self.afi, self.safi)
 
-    def __copy__(self) -> Flow:
+    def __copy__(self) -> Self:
         new = self._fresh()
         # NLRI slots (includes Family slots: _afi, _safi)
         self._copy_nlri_slots(new)
