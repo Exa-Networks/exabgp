@@ -712,7 +712,7 @@ class Control:
                     ready.append(io)
                 else:
                     # stdin/server socket issue
-                    sys.exit(1)
+                    self._daemon_gone()
         return ready
 
     def _clients_behind(self) -> set[int]:
@@ -807,9 +807,18 @@ class Control:
             sys.stderr.write(f'cannot enable API acknowledgements: {exc}\n')
             sys.stderr.flush()
 
+    def _daemon_gone(self) -> NoReturn:
+        """Nobody is left to forward to: end, and leave no socket for a client to find."""
+        self.cleanup()
+        sys.exit(1)
+
     def _std_reader(self, number: int) -> bytes:
         try:
-            return os.read(self._stdin, number)
+            data = os.read(self._stdin, number)
+            if not data:
+                # the end of the stream: it would be read, for nothing, for ever
+                self._daemon_gone()
+            return data
         except OSError as exc:
             if exc.errno in error.block:
                 return b''

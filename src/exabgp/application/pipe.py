@@ -239,7 +239,12 @@ class Control:
         @monitor
         def std_reader(number: int) -> bytes:
             try:
-                return os.read(standard_in, number)
+                data = os.read(standard_in, number)
+                if not data:
+                    # the daemon is gone: its end would be read, for nothing, for ever
+                    self.cleanup()
+                    sys.exit(1)
+                return data
             except OSError as exc:
                 if exc.errno in error.block:
                     return b''
