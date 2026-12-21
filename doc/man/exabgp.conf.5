@@ -313,6 +313,9 @@ neighbor <ip>[/<mask>] {  # a BGP peer
         route <match> <value> ... <action> <value> ...;  # may be repeated
         route [<name>] {  # a flow route, what it matches and what it does
             match {  # what the route matches
+                # experimental IPv4 FlowSpec packet content matching
+                packet-content ipv4 <ip-header|ip-payload|udp-payload|
+                        tcp-payload> <offset> <content-hex> <mask-hex>;
                 # the source prefix, RFC 8955 type 2
                 source <ip>/<mask>[/<offset>];
                 # the source prefix, as source

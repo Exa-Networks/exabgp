@@ -12,6 +12,7 @@ from __future__ import annotations
 # (statement, whether the legacy parser accepts it) of each block of a flow route
 MATCH_FORMS: list[tuple[str, bool]] = [
     ('source 10.0.0.0/24', True),
+    ('packet-content ipv4 udp-payload 0 0x58 0xffff', False),
     ('source-ipv4 10.0.0.0/24', True),
     ('destination 10.0.0.0/24', True),
     ('destination-ipv4 10.0.0.0/32', True),

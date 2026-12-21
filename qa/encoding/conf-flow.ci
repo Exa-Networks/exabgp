@@ -86,6 +86,11 @@ option:file:conf-flow.conf
 1:raw:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:0055:02:0000003E800E2200018500001C01200A00000202200A00000103810605910C3809000200044001C3084001010040020040050400000064C010088006000000000000
 1:json:{"exabgp":"6.0.0","type":"update","neighbor":{"address":{"local":"127.0.0.1","peer":"127.0.0.1"},"asn":{"local":1,"peer":1},"router-id":"1.2.3.4","direction":"in","message":{"update":{"attribute":{"origin":"igp","local-preference":100,"extended-community":[{"value":9225060886715039744,"string":"rate-limit:0"}]},"announce":{"ipv4 flow":{"no-nexthop":[{"destination-ipv4":["10.0.0.2/32"],"source-ipv4":["10.0.0.1/32"],"protocol":["=tcp"],"destination-port":["=3128"],"tcp-flags":["syn","rst&fin&!=push"],"string":"flow destination-ipv4 10.0.0.2/32 source-ipv4 10.0.0.1/32 protocol =tcp destination-port =3128 tcp-flags [ syn rst&fin&!=push ]"}]}}}}}}
 
+# Experimental Packet Content component (local type 14, pending IANA assignment).
+1:cmd:announce ipv4 flow destination-ipv4 192.0.2.1/32 protocol =udp destination-port =9000 packet-content ipv4 udp-payload 0 0x0058 0xffff rate-limit 0
+1:raw:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:004F:02:00000038800E1C0001850000160120C0000201038111059123280E120000020058FFFF4001010040020040050400000064C010088006000000000000
+1:json:{"exabgp":"6.0.0","type":"update","neighbor":{"address":{"local":"127.0.0.1","peer":"127.0.0.1"},"asn":{"local":1,"peer":1},"router-id":"1.2.3.4","direction":"in","message":{"update":{"attribute":{"origin":"igp","local-preference":100,"extended-community":[{"value":9225060886715039744,"string":"rate-limit:0"}]},"announce":{"ipv4 flow":{"no-nexthop":[{"destination-ipv4":["192.0.2.1/32"],"protocol":["=udp"],"destination-port":["=9000"],"packet-content":["ipv4 udp-payload 0 0x0058 0xffff"],"string":"flow destination-ipv4 192.0.2.1/32 protocol =udp destination-port =9000 packet-content ipv4 udp-payload 0 0x0058 0xffff"}]}}}}}}
+
 # EOR
 1:cmd:announce eor ipv4 flow
 1:raw:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:001E02:00000007900F0003000185
