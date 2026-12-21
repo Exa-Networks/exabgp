@@ -15,7 +15,6 @@ from typing import ClassVar
 from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.open.capability.capability import Capability, CapabilityCode
 from exabgp.bgp.message.open.capability.capability import decode_utf8 as _decode_utf8
-from exabgp.util.dns import domain, host
 from exabgp.util.intvalue import json_number
 from exabgp.util.types import Buffer
 
@@ -24,18 +23,16 @@ class HostName(Capability):
     ID: ClassVar = Capability.CODE.HOSTNAME
     HOSTNAME_MAX_LEN: ClassVar[int] = 64
 
-    def __init__(self, host_name: str | None = None, domain_name: str | None = None) -> None:
-        """The names default to this host's, looked up when one is built.
+    def __init__(self, host_name: str = '', domain_name: str = '') -> None:
+        """The names default to none, never to this host's.
 
-        They used to be default *arguments*, so socket.gethostname() and socket.getfqdn()
-        ran when this module was imported: 129ms on every start, a name frozen at import
-        rather than read when it is used, and a resolver initialised in every process which
-        merely imports exabgp. On macOS that last one makes the process unsafe to fork,
-        which is why every mutmut worker died with SIGSEGV and mutation testing has never
-        produced a verdict on this tree.
+        Decoding builds one before the peer's names are read into it. The defaults were
+        looked up then, so the first OPEN carrying this capability called socket.getfqdn()
+        in the event loop, and every session waited for the resolver. What we send does not
+        depend on them: Capabilities gives both names, from the configuration.
         """
-        self.host_name: str = host() if host_name is None else host_name
-        self.domain_name: str = domain() if domain_name is None else domain_name
+        self.host_name: str = host_name
+        self.domain_name: str = domain_name
 
     def __str__(self) -> str:
         return f'Hostname({self.host_name} {self.domain_name})'
