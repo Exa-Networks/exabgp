@@ -35,6 +35,7 @@ import sys
 import termios
 import time
 from collections.abc import Callable, Generator
+from itertools import islice
 from threading import Thread
 from typing import IO, TYPE_CHECKING, Any, ClassVar, cast
 
@@ -271,6 +272,8 @@ class Processes:
         self._api_version: dict[str, int] = {}
         # when each helper's pipe was last found full, cleared by any write which goes through
         self._pipe_full_since: dict[str, float] = {}
+        # the helpers whose queue begins with the end of an answer, its start being in the pipe
+        self._cut_answer: set[str] = set()
         self._sync: dict[str, bool] = {}  # Per-service sync mode (default: False)
         self._broken: list[str] = []
         # helpers which exited and will not be started again
@@ -403,6 +406,7 @@ class Processes:
         self._decoder.pop(process_name, None)
         self._started.pop(process_name, None)
         self._pipe_full_since.pop(process_name, None)
+        self._cut_answer.discard(process_name)
         self._write_queue.pop(process_name, None)
         clear_group(process_name)
         self._update_fds()
@@ -1447,6 +1451,7 @@ class Processes:
             self._mark_broken(process_name)
             log.debug(lazymsg('async.write.failed process={p} reason=broken_pipe', p=process_name), 'processes')
             self._pipe_full_since.pop(process_name, None)
+            self._cut_answer.discard(process_name)
             del self._write_queue[process_name]
             return
         # Other error
@@ -1456,6 +1461,7 @@ class Processes:
             'processes',
         )
         self._pipe_full_since.pop(process_name, None)
+        self._cut_answer.discard(process_name)
         del self._write_queue[process_name]
 
     def _stop_unread_answers(self, process_name: str, queue: collections.deque[bytes]) -> None:
@@ -1465,13 +1471,16 @@ class Processes:
         answers instead grows ExaBGP's memory for as long as the helper runs. When the pipe
         has stayed full for UNREAD_ANSWERS_SECONDS and everything waiting is an answer, the
         helper gets no more answers (as after `session ack silence`) and the queued ones are
-        dropped. Anything else in the queue was asked for by the helper, and is kept.
+        dropped. Anything else in the queue was asked for by the helper, and is kept, as is the
+        end of an answer the pipe took the start of: the next line would be read as part of it.
         """
         now = time.monotonic()
         since = self._pipe_full_since.setdefault(process_name, now)
         if now - since < self.UNREAD_ANSWERS_SECONDS:
             return
-        if not all(_is_answer(data) for data in queue):
+        kept = 1 if process_name in self._cut_answer else 0
+        assert len(queue) >= kept, 'the end of a cut answer is the first of its queue'
+        if len(queue) == kept or not all(_is_answer(data) for data in islice(queue, kept, None)):
             return
         log.warning(
             lazymsg(
@@ -1479,11 +1488,12 @@ class Processes:
                 'it will not be sent any more',
                 p=process_name,
                 u=_unread_bytes(self._get_stdin(process_name).fileno()),
-                d=len(queue),
+                d=len(queue) - kept,
             ),
             'processes',
         )
-        queue.clear()
+        while len(queue) > kept:
+            queue.pop()
         self._ack[process_name] = False
         self._pipe_full_since.pop(process_name, None)
 
@@ -1518,6 +1528,8 @@ class Processes:
                     self._pipe_full_since.pop(process_name, None)
                 if written < len(data):
                     # Partial write - put remaining data back
+                    if _is_answer(data):
+                        self._cut_answer.add(process_name)
                     queue.appendleft(data[written:])
                     log.debug(
                         lazymsg(
@@ -1529,6 +1541,7 @@ class Processes:
                         'processes',
                     )
                     break
+                self._cut_answer.discard(process_name)
                 log.debug(lazymsg('async.write.flushed process={p} bytes={b}', p=process_name, b=written), 'processes')
             except OSError as exc:
                 self._defer_or_drop_queue(process_name, queue, data, exc)
