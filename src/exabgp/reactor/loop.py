@@ -353,10 +353,7 @@ class Reactor:
         return busy
 
     async def _async_main_loop(self) -> None:
-        """Async version of the main event loop
-
-        This replaces the generator-based event loop in run() with
-        async/await patterns while maintaining identical behavior.
+        """The main event loop.
 
         A pass which found something to do is followed by the next at once
         (asyncio.sleep(0), which only yields to the peer tasks), so work is done as
@@ -372,7 +369,6 @@ class Reactor:
                 signaled = self._signalled()
                 if signaled == Signal.SHUTDOWN:
                     self.exit_code = self.Exit.process if self._helper_lost else self.Exit.normal
-                    self.shutdown()
                     break
                 if signaled == Signal.RESTART:
                     self.restart()
@@ -422,6 +418,9 @@ class Reactor:
             except ProcessError:
                 self._termination('Problem when sending message(s) to helper program, stopping', self.Exit.process)
                 break
+
+        # every way out tells the peers and the helpers; exit_code keeps why it was taken
+        self.shutdown()
 
     # peer related functions
 
