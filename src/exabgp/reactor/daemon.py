@@ -136,8 +136,9 @@ class Daemon:
                 if self.check_pid(int(pid)):
                     log.debug(lazymsg('pid.exists.running path={p}', p=self.pid), 'daemon')
                     return False
-                # If pid is not running, reopen file without O_EXCL
-                fd = os.open(self.pid, flags ^ os.O_EXCL, mode)
+                # If pid is not running, reopen file without O_EXCL, and empty it: a pid
+                # shorter than the one it holds would leave the end of that one behind it
+                fd = os.open(self.pid, (flags ^ os.O_EXCL) | os.O_TRUNC, mode)
             except (OSError, ValueError):
                 log.debug(lazymsg('pid.access.error path={p} reason=permission_or_ownership', p=self.pid), 'daemon')
                 return False
