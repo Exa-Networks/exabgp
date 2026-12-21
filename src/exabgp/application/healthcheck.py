@@ -464,6 +464,14 @@ def check(cmd: str | None, timeout: int) -> bool:
         return False
 
 
+def selector(neighbors: list[IPv4Address | IPv6Address]) -> str:
+    """The peers a command is for, as the API reads them: several go in one bracketed list."""
+    assert neighbors, 'a selector names at least one neighbor'
+    if len(neighbors) == 1:
+        return str(neighbors[0])
+    return f'[ {", ".join(map(str, neighbors))} ]'
+
+
 def loop(options: argparse.Namespace) -> None:
     """Main loop."""
     # the addresses this checker put on the box, the only ones it takes off again
@@ -490,7 +498,7 @@ def loop(options: argparse.Namespace) -> None:
         if as_path is None:
             as_path = options.as_path
         if options.neighbors and not any(n == '*' for n in options.neighbors):
-            prefix = ', '.join(f'peer {neighbor}' for neighbor in options.neighbors)
+            prefix = f'peer {selector(options.neighbors)}'
         else:
             prefix = 'peer *'
         for ip in options.ips:
