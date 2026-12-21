@@ -44,6 +44,17 @@ def nop(_: float) -> float:
     return _
 
 
+# The member of an UPDATE is named after the family of its routes, but for BGP-LS VPN: its
+# routes have always been in the `bgp-ls bgp-ls` one, 5.x included, and helpers read it there.
+_API_FAMILY: dict[FamilyTuple, FamilyTuple] = {(AFI.bgpls, SAFI.bgp_ls_vpn): (AFI.bgpls, SAFI.bgp_ls)}
+
+
+def api_family(nlri: NLRI) -> FamilyTuple:
+    """The family an UPDATE names as the one of this route."""
+    family = nlri.family().afi_safi()
+    return _API_FAMILY.get(family, family)
+
+
 class _RawJSON:
     """JSON fragment already encoded by this module, printed as it is and never quoted.
 
@@ -437,11 +448,11 @@ class JSON:
             nlri = routed.nlri
             nexthop_ip = routed.nexthop
             nexthop_str = str(nexthop_ip)
-            plus.setdefault(nlri.family().afi_safi(), {}).setdefault(nexthop_str, []).append((nlri, nexthop_ip))
+            plus.setdefault(api_family(nlri), {}).setdefault(nexthop_str, []).append((nlri, nexthop_ip))
 
         # Process withdraws - no nexthop needed
         for nlri in update_msg.withdraws:
-            minus.setdefault(nlri.family().afi_safi(), []).append(nlri)
+            minus.setdefault(api_family(nlri), []).append(nlri)
         return plus, minus
 
     def _announce_sections(

@@ -141,8 +141,7 @@ class BGPLS(NLRI):
         whole announced wire.  The non-VPN SAFI carries the NORD sentinel and an NLRI built
         from configuration may carry no route distinguisher at all, and one is only ever
         sliced out when there is a real one, so the route distinguisher is the test rather
-        than `self.safi`: a decoded VPN NLRI reports the bgp-ls SAFI, not the bgp-ls-vpn one
-        it arrived on.
+        than `self.safi`: a generic of the bgp-ls-vpn SAFI has none to put back.
         """
         route_d = getattr(self, 'route_d', None)
         if route_d is None or route_d is RouteDistinguisher.NORD:
@@ -158,6 +157,10 @@ class BGPLS(NLRI):
     def unpack_bgpls_nlri(cls, data: Buffer, rd: RouteDistinguisher) -> BGPLS:
         """Unpack NLRI-type-specific data. Override in subclasses."""
         raise NotImplementedError(f'{cls.__name__} must implement unpack_bgpls_nlri')
+
+    def extensive(self) -> str:
+        # the text API has always named bgp-ls for both SAFI, and is read by that name
+        return f'afi {self.afi} safi {SAFI.bgp_ls}'
 
     def __len__(self) -> int:
         # _packed includes 4-byte header
@@ -360,6 +363,10 @@ class BGPLS(NLRI):
         # Parse now, so a malformed sub-tlv is refused at the boundary, where unpack_nlri
         # turns it into the NLRI discard of RFC 9552 8.2.2
         klass.check()
+
+        # the constructors name the bgp-ls SAFI. A route has to be of the family the session
+        # negotiated, which is the one the RIB, its limits and its stale routes are asked for
+        klass._safi = safi
         return klass
 
     def check(self) -> None:
