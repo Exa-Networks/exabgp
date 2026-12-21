@@ -736,6 +736,9 @@ class Processes:
             if process not in configuration:
                 self._queue_exit(process)
                 self._terminate(process)
+        # `respawn false` is about the exit of a helper of this configuration: one put back by a
+        # later reload is a new one, to be started
+        self._restart = {process: again for process, again in self._restart.items() if process in configuration}
 
         # Identify which processes need restart (compare before updating self._configuration)
         processes_to_restart = set()
@@ -757,6 +760,8 @@ class Processes:
             if process in list(self._process):
                 if process in processes_to_restart:
                     self._terminate(process)
+                    # we stopped it, it did not end: `respawn false` does not keep it stopped
+                    self._restart.pop(process, None)
                     self._start(process)
                 continue
             self._start(process)
