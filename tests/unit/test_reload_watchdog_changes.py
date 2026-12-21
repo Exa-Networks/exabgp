@@ -114,9 +114,31 @@ def test_the_watchdog_a_route_no_longer_names_has_no_say_in_it(after: str) -> No
     assert session.withdraw() == {PREFIX}
 
 
-@pytest.mark.parametrize('given', [PLAIN])
+@pytest.mark.parametrize('given', [PLAIN, CAT, DOG])
 def test_a_helper_does_not_take_a_configured_route_off_its_watchdog(given: str) -> None:
     session = Session(HELD)
     assert session.give(given) == {PREFIX}
     assert session.dies() == set()
     assert session.announce() == {PREFIX}
+
+
+def test_a_helper_which_holds_a_configured_prefix_withdrawn_takes_nothing_either() -> None:
+    session = Session(HELD)
+    assert session.give(f'{CAT} withdraw') == set()
+    assert session.dies() == set()
+    assert session.announce() == {PREFIX}
+
+
+def test_a_reload_does_not_withdraw_the_route_of_a_helper() -> None:
+    session = Session(PLAIN)
+    assert session.give(f'{PLAIN} med 7') == {PREFIX}
+    assert session.reload(HELD) == {PREFIX}
+    assert session.dies() == set()
+    assert session.announce() == {PREFIX}
+
+
+def test_an_unchanged_reload_leaves_what_a_helper_gave_a_watchdog() -> None:
+    session = Session(PLAIN)
+    assert session.give(f'{DOG} med 7 withdraw') == {PREFIX}
+    assert session.reload(PLAIN) == {PREFIX}
+    assert session.rib.owned_indexes('helper')

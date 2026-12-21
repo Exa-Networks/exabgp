@@ -61,8 +61,12 @@ class _PathSelection:
         return not self.candidates and not self.advertised
 
 
+# watchdog name -> '+' for the routes announced, '-' for those held withdrawn -> route-index -> route
+WatchdogRoutes = dict[str, dict[str, dict[bytes, Route]]]
+
+
 class OutgoingRIB(Cache):
-    _watchdog: dict[str, dict[str, dict[bytes, Route]]]
+    _watchdog: WatchdogRoutes
     _new_nlri: dict[bytes, Route]
     _new_attr_af_nlri: dict[bytes, dict[FamilyTuple, dict[bytes, Route]]]
     _new_attribute: dict[bytes, AttributeCollection]
@@ -84,9 +88,13 @@ class OutgoingRIB(Cache):
         # a route from the configuration, or re-announced by it, has no owner
         self._owned: dict[str, dict[bytes, Route]] = {}
         self._owner: dict[bytes, str] = {}
-        # the helper which gave a route to a watchdog, so the watchdog announces it as that
-        # helper's, and the route goes with the helper rather than coming back on the watchdog
-        self._watchdog_owner: dict[bytes, str] = {}
+        # _watchdog has the routes of the configuration, and this what each helper gave the same
+        # watchdogs: the watchdog announces those as that helper's, and they go with the helper,
+        # leaving the watchdog the configured route they were in front of
+        self._helper_watchdog: dict[str, WatchdogRoutes] = {}
+        # the configured routes held withdrawn which a reload gave after a helper gave its own:
+        # the watchdog announces those, the last given, and not the helper's
+        self._configured_last: set[bytes] = set()
 
         # RFC 4684 5: the adj-rib-in of the same neighbour, where its membership is held
         self.membership: Cache | None = None
@@ -160,7 +168,6 @@ class OutgoingRIB(Cache):
         self.reset()
         self._owned.clear()
         self._owner.clear()
-        self._watchdog_owner.clear()
         self._path_identifiers.clear()
         self._path_identifiers_free.clear()
         self._path_identifier_next = 1
@@ -183,11 +190,21 @@ class OutgoingRIB(Cache):
 
     def owned_indexes(self, owner: str) -> set[bytes]:
         indexes = set(self._owned.get(owner, ()))
-        indexes.update(index for index, given_by in self._watchdog_owner.items() if given_by == owner)
+        for routes in self._helper_watchdog.get(owner, {}).values():
+            for indexed in routes.values():
+                indexes.update(indexed)
         return indexes
 
     def _watchdog_withdrawn(self, route_index: bytes) -> bool:
-        return any(route_index in routes.get('-', {}) for routes in self._watchdog.values())
+        """A watchdog holds the configured route withdrawn.
+
+        On both sides it is announced: a reload gave it again with `withdraw`, which is how it
+        starts, after the watchdog announced it.
+        """
+        return any(
+            route_index in routes.get('-', {}) and route_index not in routes.get('+', {})
+            for routes in self._watchdog.values()
+        )
 
     def withdraw_owner(self, owner: str, configured: list[Route]) -> int:
         """Withdraw every route an API helper announced, as it is gone.
@@ -213,17 +230,37 @@ class OutgoingRIB(Cache):
 
     def _forget_watchdog_owner(self, owner: str) -> int:
         """Take the routes `owner` gave a watchdog off it, return how many it held withdrawn."""
-        indexes = {index for index, given_by in self._watchdog_owner.items() if given_by == owner}
-        held = 0
-        for routes in self._watchdog.values():
-            for sign, indexed in routes.items():
-                for index in indexes.intersection(indexed):
-                    del indexed[index]
-                    if sign == '-':
-                        held += 1
-        for index in indexes:
-            del self._watchdog_owner[index]
-        return held
+        given = self._helper_watchdog.pop(owner, {})
+        return sum(len(routes.get('-', {})) for routes in given.values())
+
+    def _helper_routes(self, watchdog: str) -> Iterator[tuple[str, dict[str, dict[bytes, Route]]]]:
+        """Each helper which gave this watchdog routes, with the routes it gave it."""
+        for owner, given in self._helper_watchdog.items():
+            if watchdog in given:
+                yield owner, given[watchdog]
+
+    def _give_to_watchdog(self, watchdog: str, route: Route, owner: str, sign: str) -> None:
+        """Record a route under its watchdog, in place of the ones it replaces there.
+
+        A helper's route goes in front of the configured one, which is kept for when the helper
+        is gone. Any other is replaced: the last to give a route to a watchdog has it.
+        """
+        given = self._helper_watchdog.setdefault(owner, {}) if owner else self._watchdog
+        index = route.index()
+        self._configured_last.discard(index)
+        if not owner and sign == '-':
+            self._configured_last.add(index)
+        # one held withdrawn leaves the one announced where it is: the peer still has it
+        replaced = ('+', '-') if sign == '+' else ('-',)
+        for other, routes in self._helper_routes(watchdog):
+            if other == owner:
+                continue
+            for side in replaced:
+                routes.get(side, {}).pop(index, None)
+        routes = given.setdefault(watchdog, {})
+        for side in replaced:
+            routes.get(side, {}).pop(index, None)
+        routes.setdefault(sign, {})[index] = route
 
     def delete_cached_family(self, families: set[FamilyTuple]) -> None:
         super().delete_cached_family(families)
@@ -335,19 +372,23 @@ class OutgoingRIB(Cache):
             self.del_from_rib(indexed.pop(index))
 
     def _clear_watchdog(self, index: bytes) -> bool:
-        """Remove `index` from every watchdog table; return True if it was held withdrawn."""
-        self._watchdog_owner.pop(index, None)
-        return self._leave_watchdogs(index)
+        """Remove `index` from every watchdog, whoever gave it; return True if it was held withdrawn."""
+        was_withdrawn = self._leave_watchdogs(index)
+        for given in self._helper_watchdog.values():
+            for routes in given.values():
+                routes.get('+', {}).pop(index, None)
+                was_withdrawn = routes.get('-', {}).pop(index, None) is not None or was_withdrawn
+        return was_withdrawn
 
     def _leave_watchdogs(self, index: bytes, but: str = '') -> bool:
-        """Remove `index` from every watchdog but one; return True if one held it withdrawn."""
+        """Remove the configured route from every watchdog but one; return True if one held it withdrawn."""
+        self._configured_last.discard(index)
         was_withdrawn = False
         for name, routes in self._watchdog.items():
             if name == but:
                 continue
             routes.get('+', {}).pop(index, None)
-            if routes.get('-', {}).pop(index, None) is not None:
-                was_withdrawn = True
+            was_withdrawn = routes.get('-', {}).pop(index, None) is not None or was_withdrawn
         return was_withdrawn
 
     def replace_reload(self, previous: list[Route], new: list[Route]) -> None:
@@ -366,6 +407,8 @@ class OutgoingRIB(Cache):
                 self._reload_watchdog(previously, route)
                 continue
             named = route.attributes.watchdog()
+            if not named:
+                self._clear_watchdog(index)  # new, and no watchdog's: a helper's one has no say in it
             if named and self._watchdog_withdrawn(index):
                 continue
             if named and any(index in routes.get('+', {}) for routes in self._watchdog.values()):
@@ -399,6 +442,8 @@ class OutgoingRIB(Cache):
         index = route.index()
         for routes in self._watchdog.values():
             routes.get('+', {}).pop(index, None)
+        if index in self._owner:
+            return  # what the peer has is a helper's, which the configuration does not withdraw
         if index in self._seen.get(route.nlri.family().afi_safi(), {}) or index in self._new_nlri:
             self.del_from_rib(route)
 
@@ -410,47 +455,50 @@ class OutgoingRIB(Cache):
         watchdog = route.attributes.watchdog()
         withdraw = route.attributes.withdraw()
         if watchdog:
-            name = watchdog.name
             if not owner:
-                self._leave_watchdogs(index, but=name)
-            if owner:
-                self._watchdog_owner[index] = owner
-            else:
-                self._watchdog_owner.pop(index, None)
+                self._leave_watchdogs(index, but=watchdog.name)
+            self._give_to_watchdog(watchdog.name, route, owner, '-' if withdraw else '+')
             if withdraw:
-                # one its watchdog announced is left as it is: `withdraw` is how a route starts
-                self._watchdog.setdefault(name, {}).setdefault('-', {})[index] = route
                 return True
-            # the copy held withdrawn is the older one: the watchdog, announced next, would send
-            # it over this one
-            self._watchdog.setdefault(name, {}).get('-', {}).pop(index, None)
-            self._watchdog[name].setdefault('+', {})[index] = route
         elif not owner:
-            self._clear_watchdog(index)
-        # a helper which names no watchdog, or another one, says nothing of the configured route
+            self._leave_watchdogs(index)
         self.add_to_rib(route, force, owner=owner)
         return True
 
     def announce_watchdog(self, watchdog: str) -> None:
         if not self.enabled:
             return
-        if watchdog in self._watchdog:
-            for route in list(self._watchdog[watchdog].get('-', {}).values()):
-                old_index = route.index()
-                # add_to_rib handles announces - no need to set action on route
-                self.add_to_rib(route, owner=self._watchdog_owner.get(old_index, ''))
-                self._watchdog[watchdog].setdefault('+', {})[route.index()] = route
-                self._watchdog[watchdog]['-'].pop(old_index)
+        helpers = list(self._helper_routes(watchdog))
+        # a helper's route is in front of the configured one, which only changes sides
+        hidden = {index for _, routes in helpers for indexed in routes.values() for index in indexed}
+        hidden -= self._configured_last
+        configured = self._watchdog.get(watchdog, {})
+        for index, route in list(configured.get('-', {}).items()):
+            if index not in hidden:
+                self.add_to_rib(route, owner='')
+                self._give_to_watchdog(watchdog, route, '', '+')
+                continue
+            configured.setdefault('+', {})[index] = route
+            del configured['-'][index]
+        for owner, routes in helpers:
+            for route in list(routes.get('-', {}).values()):
+                self.add_to_rib(route, owner=owner)
+                self._give_to_watchdog(watchdog, route, owner, '+')
 
     def withdraw_watchdog(self, watchdog: str) -> None:
         if not self.enabled:
             return
-        if watchdog in self._watchdog:
-            for route in list(self._watchdog[watchdog].get('+', {}).values()):
-                self.del_from_rib(route)
-                # a copy held withdrawn beside the one announced came after it, with a reload
-                self._watchdog[watchdog].setdefault('-', {}).setdefault(route.index(), route)
-                self._watchdog[watchdog]['+'].pop(route.index())
+        given = [routes for _, routes in self._helper_routes(watchdog)]
+        for sides in ([self._watchdog.get(watchdog, {})], given):
+            # held withdrawn beside the one announced, a route came after it, with a reload or
+            # from another helper
+            newer = {index for routes in sides for index in routes.get('-', {})}
+            for routes in sides:
+                for index, route in list(routes.get('+', {}).items()):
+                    self.del_from_rib(route)
+                    del routes['+'][index]
+                    if index not in newer:
+                        routes.setdefault('-', {})[index] = route
 
     def del_from_rib(self, route: Route) -> None:
         """Remove a route from the RIB.

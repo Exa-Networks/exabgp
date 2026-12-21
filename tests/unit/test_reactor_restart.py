@@ -1616,7 +1616,7 @@ class TestReactorRestart(unittest.TestCase):
         outgoing4.replace_reload([], [cfg_route])
         self.assertEqual(_cached_prefixes(peer4), {'10.0.9.0/24'})
         self.assertEqual(outgoing4._watchdog.get('wd1', {}).get('-', {}), {})
-        self.assertEqual(outgoing4._watchdog_owner, {})
+        self.assertEqual(outgoing4.owned_indexes('helper'), set())
 
     def test_forced_restart_survives_modified_disable_and_revert(self) -> None:
         """restart() survives disable + config revert before enable; non-forced reload cancels and clears _restarted."""
