@@ -127,8 +127,12 @@ class Reactor:
         self._wake.set()
 
     def _listen_to_helpers(self) -> None:
-        """Have what a helper writes, and its going away, wake the reactor."""
+        """Have what a helper writes, and its going away, wake the reactor.
+
+        One which goes leaves commands: what follows them is run after them, as a command.
+        """
         self.processes.wake = self.wake
+        self.processes.defer = self.asynchronous.schedule
 
     def _work_waiting(self) -> bool:
         """Whether the next pass already has something to do, so must not be waited for."""

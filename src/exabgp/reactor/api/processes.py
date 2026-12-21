@@ -256,6 +256,15 @@ class Processes:
         # how many of the queued commands of each helper were left by one which is gone: they
         # are ahead of any its successor, which has the same name, writes
         self._left_behind: dict[str, int] = {}
+        # the helpers whose name still has commands of one which is gone under way, and which
+        # exit that was: what those answer is not for the helper now running
+        self._unanswered: dict[str, int] = {}
+        self._exits: int = 0
+        # whose command received_async has handed out, and whether that helper is gone
+        self._applying: str = ''
+        self._applying_left_behind: bool = False
+        # how the reactor runs a coroutine after those of the commands applied so far
+        self.defer: Callable[[str, str, Any], None] | None = None
         # called when a helper wrote, went away or has a line to be sent: the reactor sets
         # it to end its idle wait
         self.wake: Callable[[], None] = _nobody_to_wake
@@ -423,15 +432,40 @@ class Processes:
         """
         queued = sum(1 for name, _ in self._command_queue if name == process_name)
         self._left_behind[process_name] = queued
+        self._exits += 1
+        self._unanswered[process_name] = self._exits
         if not queued:
             self._end_left_behind(process_name)
 
     def _end_left_behind(self, process_name: str) -> None:
-        """Drop the group of a helper which is gone, once the last command it left is applied."""
+        """Drop the group of a helper which is gone, once the last command it left is applied.
+
+        Many commands answer from a coroutine the reactor runs later, in the order they were
+        applied: another one after them says when the last of these answers has been given.
+        """
         from exabgp.reactor.api.command.group import clear_group
 
         del self._left_behind[process_name]
         clear_group(process_name)
+        # stopping, the reactor has dropped what was scheduled, and runs nothing more
+        if self.defer is None or self.silence:
+            self._unanswered.pop(process_name, None)
+            return
+        # not under the name of the helper: its `session reset` would drop it
+        uid = f'{process_name} exited'
+        self.defer(uid, 'end of exited helper', self._answer_again(process_name, self._unanswered[process_name]))
+
+    async def _answer_again(self, process_name: str, which: int) -> None:
+        """Nothing of the helper gone in that exit is under way: its successor is answered."""
+        # another exit since then is another helper whose commands are to be waited for
+        if self._unanswered.get(process_name) == which:
+            del self._unanswered[process_name]
+
+    def _is_for_the_dead(self, service: str) -> bool:
+        """Whether what is being applied for this helper is a command of the one it replaced."""
+        if self._applying == service:
+            return self._applying_left_behind
+        return service in self._unanswered
 
     def _terminate_run(self, process: subprocess.Popen[bytes], process_name: str) -> None:
         try:
@@ -489,6 +523,8 @@ class Processes:
             log.debug(lazymsg('process.shutdown.unsent process={p} error=not reading', p=name), 'processes')
 
     def terminate(self) -> None:
+        # the shutdown message is for whichever helper is running
+        self._unanswered.clear()
         for process in list(self._process):
             if not self.silence:
                 # the pipe to a process which has already gone is not writable, and we are
@@ -1144,7 +1180,12 @@ class Processes:
             # behind is counted then
             if left:
                 self._left_behind[service] = left - 1
-            yield service, command
+            self._applying = service
+            self._applying_left_behind = left > 0
+            try:
+                yield service, command
+            finally:
+                self._applying = ''
             if self._left_behind.get(service) == 0:
                 self._end_left_behind(service)
 
@@ -1283,6 +1324,13 @@ class Processes:
             return True
 
         if process not in self._process:
+            return False
+
+        # an event names the neighbor it is about, an answer does not
+        if peer_or_neighbor is None and self._is_for_the_dead(process):
+            log.debug(
+                lazymsg('api.answer.dropped process={p} reason=asked by one which exited', p=process), 'processes'
+            )
             return False
 
         self._log_response(process, string)
@@ -1739,6 +1787,8 @@ class Processes:
 
     def set_ack(self, service: str, enabled: bool) -> None:
         """Set ACK state for a specific service/process"""
+        if self._is_for_the_dead(service):
+            return
         self._ack[service] = enabled
         log.debug(lazymsg('api.ack.set service={s} enabled={e}', s=service, e=enabled), 'processes')
 
@@ -1752,6 +1802,8 @@ class Processes:
         When sync mode is enabled, API commands wait for routes to be
         flushed to wire before sending ACK response.
         """
+        if self._is_for_the_dead(service):
+            return
         self._sync[service] = enabled
         log.debug(lazymsg('api.sync.set service={s} enabled={e}', s=service, e=enabled), 'processes')
 
