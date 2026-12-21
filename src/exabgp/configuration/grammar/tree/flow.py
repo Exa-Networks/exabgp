@@ -328,15 +328,27 @@ MAX_PRINTED_WORDS = 4096  # the text of one flow NLRI, far past a real one
 IPV6_PREFIXES = ('source-ipv6', 'destination-ipv6')
 
 
-def rule_pairs(nlri: Any) -> list[tuple[str, list[str]]]:
-    """The keyword and value words of the text of a flow NLRI, which reads back as the same rules."""
-    from exabgp.configuration.grammar.lexer import lex_command
+# the conditions whose text is the names of the bits set, so an operand of zero has none
+FLAG_CONDITIONS = ('tcp-flags', 'fragment')
 
-    words = [token.word for token in lex_command(f'{nlri};')[0].words][1:]
-    assert len(words) < MAX_PRINTED_WORDS, 'the text of a flow NLRI is short'
+
+def _with_zeros(words: list[str]) -> list[str]:
+    """The words of a flow NLRI with the 0 which a tcp-flags or fragment of zero reads back from."""
+    written: list[str] = []
+    for word, following in zip(words, [*words[1:], '']):
+        written.append(word)
+        if word in FLAG_CONDITIONS and (not following or following in LINE):
+            written.append('0')
+    return written
+
+
+def _paired(words: list[str]) -> list[tuple[str, list[str]]] | None:
+    """Each keyword with its value words, None when the last keyword has no value."""
     pairs: list[tuple[str, list[str]]] = []
     index = 0
     while index < len(words):
+        if index + 1 == len(words):
+            return None
         keyword = words[index]
         if words[index + 1] == '[':
             end = words.index(']', index + 1)
@@ -345,6 +357,21 @@ def rule_pairs(nlri: Any) -> list[tuple[str, list[str]]]:
         else:
             pairs.append((keyword, [words[index + 1]]))
             index += 2
+    return pairs
+
+
+def rule_pairs(nlri: Any) -> list[tuple[str, list[str]]]:
+    """The keyword and value words of the text of a flow NLRI, which reads back as the same rules."""
+    from exabgp.configuration.grammar.lexer import lex_command
+
+    words = [token.word for token in lex_command(f'{nlri};')[0].words][1:]
+    assert len(words) < MAX_PRINTED_WORDS, 'the text of a flow NLRI is short'
+    pairs = _paired(words)
+    if pairs is None:
+        # only then: a text which pairs up is printed as it always was
+        pairs = _paired(_with_zeros(words))
+    if pairs is None:
+        raise ValueError(f'the text of a flow NLRI has a keyword with no value: {nlri}')
     return pairs
 
 
