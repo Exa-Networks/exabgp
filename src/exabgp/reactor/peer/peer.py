@@ -1328,8 +1328,8 @@ class Peer:
             self._end_of_rib_sent.update(self.proto.negotiated.families)
             log.debug(lazymsg('eor.sent.all'), self.id())
 
-        # Manual EOR from API commands
-        elif self.neighbor.eor:
+        # Manual EOR from API commands, behind the routes announced before it as in 5.x
+        elif not new_routes and self.neighbor.eor:
             new_eor = self.neighbor.eor.popleft()
             family = (new_eor.afi, new_eor.safi)
             # RFC 4724 2: the marker is an UPDATE of the family, which RFC 4760 8 has us send
