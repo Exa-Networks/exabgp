@@ -361,15 +361,19 @@ class OutgoingRIB(Cache):
 
         for route in new:
             index = route.index()
-            prev = indexed.pop(index, None)
-            if prev is None:
-                watchdog = route.attributes.watchdog()
-                if watchdog and index in self._watchdog.get(watchdog.name, {}).get('-', {}):
-                    self._watchdog[watchdog.name]['-'][index] = route
-                    continue
-                self.add_to_rib_watchdog(route, owner='', force=True)
+            previously = indexed.pop(index, None)
+            if previously is not None:
+                self._reload_watchdog(previously, route)
+                continue
+            named = route.attributes.watchdog()
+            if named and self._watchdog_withdrawn(index):
+                continue
+            if named and any(index in routes.get('+', {}) for routes in self._watchdog.values()):
+                # its watchdog has it since the configuration was read, and may have been told
+                # to announce it since: `withdraw` is how the route started, not how it is now
+                self.add_to_rib(route, True, owner='')
             else:
-                self._reload_watchdog(prev, route)
+                self.add_to_rib_watchdog(route, owner='', force=True)
 
         for index in list(indexed):
             route = indexed.pop(index)

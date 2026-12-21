@@ -436,6 +436,9 @@ class AttributeCollection(MutableMapping[int, Attribute]):
     def remove(self, attrid: int) -> None:
         self.pop(attrid)
 
+    # Read, not taken out: one collection is shared by every neighbor a route goes to and by
+    # every prefix of its statement. The first one asked was given the answer, and the others
+    # a route no watchdog holds. INTERNAL keeps both off the wire and out of what is printed.
     def watchdog(self) -> Watchdog:
         value = self.get(Attribute.CODE.INTERNAL_WATCHDOG, None)
         if value is None:

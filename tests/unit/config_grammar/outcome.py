@@ -16,6 +16,7 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
+from exabgp.bgp.message.update.attribute.attribute import Attribute
 from exabgp.bgp.neighbor import Neighbor
 from exabgp.configuration.configuration import Configuration
 
@@ -38,6 +39,10 @@ Outcome = Accepted | Rejected
 _NEIGHBOR_RUNTIME = frozenset({'uid', 'rib', 'counter', 'previous', 'eor', 'refresh', 'messages', 'asm', 'routes'})
 
 
+# the RIB took these two out of the attributes as it read them, before the outcome was frozen
+_WATCHDOG_WORDS = frozenset({Attribute.CODE.INTERNAL_WATCHDOG, Attribute.CODE.INTERNAL_WITHDRAW})
+
+
 def _dataclass_state(value: Any) -> dict[str, Any]:
     """The fields a configuration can give: one which is not in __init__ is found while running."""
     return {each.name: getattr(value, each.name) for each in dataclasses.fields(value) if each.init}
@@ -46,7 +51,9 @@ def _dataclass_state(value: Any) -> dict[str, Any]:
 def route_state(route: Any) -> tuple[Any, ...]:
     """A route as the parsers must agree on it: the NLRI class and index, the text, every attribute."""
     attributes = tuple(
-        (code, type(attribute).__name__, str(attribute)) for code, attribute in sorted(route.attributes.items())
+        (code, type(attribute).__name__, str(attribute))
+        for code, attribute in sorted(route.attributes.items())
+        if code not in _WATCHDOG_WORDS
     )
     return (type(route.nlri).__name__, *_nlri(route), repr(route.nexthop), attributes)
 
