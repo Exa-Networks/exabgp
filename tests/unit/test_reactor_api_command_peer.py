@@ -12,7 +12,7 @@ import pytest
 from exabgp.bgp.message.open.asn import ASN
 from exabgp.bgp.message.open.routerid import RouterID
 from exabgp.configuration.configuration import Configuration
-from exabgp.protocol.family import AFI, SAFI
+from exabgp.protocol.family import AFI, SAFI, Family
 from exabgp.protocol.ip import IP
 from exabgp.reactor.api.command.peer import (
     _build_neighbor,
@@ -87,6 +87,21 @@ class TestParseFamilies:
         assert len(families) == 2
         assert (AFI.ipv4, SAFI.unicast) in families
         assert (AFI.ipv6, SAFI.unicast) in families
+
+    @pytest.mark.parametrize('family', Family.all_families())
+    def test_every_family_as_the_name_of_a_neighbor_has_it(self, family):
+        """An AFI or a SAFI with a hyphen of its own, ipv4-mpls-vpn, was refused."""
+        afi, safi = family
+        assert _parse_families(f'{afi.name()}-{safi.name()}') == [family]
+
+    def test_a_hyphenated_family_among_others(self):
+        families = _parse_families('ipv4-unicast/bgp-ls-bgp-ls-vpn/ipv6-flow-vpn')
+        assert families == [(AFI.ipv4, SAFI.unicast), (AFI.bgpls, SAFI.bgp_ls_vpn), (AFI.ipv6, SAFI.flow_vpn)]
+
+    @pytest.mark.parametrize('name', ['ipv4-mpls-garbage', 'bgp-ls-garbage', 'garbage-mpls-vpn', '--', 'ipv4--unicast'])
+    def test_an_unknown_hyphenated_family_is_refused(self, name):
+        with pytest.raises(ValueError, match='invalid family format'):
+            _parse_families(name)
 
     def test_in_open(self):
         families = _parse_families('in-open')

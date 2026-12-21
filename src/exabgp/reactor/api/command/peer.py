@@ -52,12 +52,26 @@ def _parse_asn(value: str) -> ASN:
         raise ValueError(f'invalid ASN {value}: {e}')
 
 
+def _split_family(family: str) -> tuple[str, str]:
+    """The names of the AFI and the SAFI in `<afi>-<safi>`, either of which may have a hyphen of its own."""
+    parts = family.split('-')
+    if len(parts) == 2:
+        return parts[0], parts[1]
+    # ipv4-mpls-vpn, bgp-ls-bgp-ls: the hyphen between the two is the one with a known name on each side
+    for position in range(1, len(parts)):
+        afi, safi = '-'.join(parts[:position]), '-'.join(parts[position:])
+        if afi in AFI.codes and safi in SAFI.codes:
+            return afi, safi
+    raise ValueError(f'invalid family format {family}, expected <afi>-<safi>')
+
+
 def _parse_families(value: str) -> list[FamilyTuple]:
     """Parse family-allowed value into list of (AFI, SAFI) tuples.
 
     Accepts formats like:
     - ipv4-unicast
     - ipv4-unicast/ipv6-unicast
+    - ipv4-mpls-vpn, bgp-ls-bgp-ls
     - in-open (returns empty list, meaning negotiate in BGP OPEN)
     """
     # Special case: 'in-open' means negotiate families in BGP OPEN message
@@ -71,11 +85,7 @@ def _parse_families(value: str) -> list[FamilyTuple]:
             continue
 
         # Parse AFI-SAFI format (e.g., ipv4-unicast)
-        parts = family_str.split('-')
-        if len(parts) != 2:
-            raise ValueError(f'invalid family format {family_str}, expected <afi>-<safi>')
-
-        afi_str, safi_str = parts
+        afi_str, safi_str = _split_family(family_str)
 
         # Convert to AFI/SAFI objects
         # Note: from_string() typically returns undefined values rather than raising,
