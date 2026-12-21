@@ -18,6 +18,7 @@ from exabgp.bgp.message.update.nlri.nlri import NLRI
 from exabgp.bgp.message.update.nlri.vpls import VPLS
 from exabgp.bgp.neighbor import NeighborTemplate
 from exabgp.environment import getenv
+from exabgp.reactor.api.response.json import api_family
 from exabgp.util.intvalue import json_number
 
 if TYPE_CHECKING:
@@ -69,7 +70,8 @@ def _show_adjrib_callback(
                 continue
 
             neighbor = reactor.neighbor_name(key) if extensive else reactor.neighbor_ip(key)
-            family = f'{change.nlri.family().afi_safi()[0]} {change.nlri.family().afi_safi()[1]}'
+            afi, safi = api_family(change.nlri)
+            family = f'{afi} {safi}'
             details = change.extensive() if extensive else str(change.nlri)
             msg = f'{neighbor} {family} {details}'
             reactor.processes.write(service, msg)
@@ -90,9 +92,8 @@ def _show_adjrib_callback(
 
             # After isinstance check, change.nlri is one of the route_type(s)
             nlri: Any = change.nlri
-            route_entry: dict[str, Any] = {
-                'family': str(change.nlri.family()).strip('()').replace(',', ''),
-            }
+            afi, safi = api_family(nlri)
+            route_entry: dict[str, Any] = {'family': f'{afi} {safi}'}
             if hasattr(nlri, 'cidr'):
                 route_entry['prefix'] = str(nlri.cidr.prefix())
             else:
