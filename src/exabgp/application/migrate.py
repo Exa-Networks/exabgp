@@ -21,6 +21,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from exabgp.reactor.api.command.limit import SELECTOR_KEYS
+from exabgp.reactor.api.dispatch.v4 import translate_v4_to_v6
+
 CONF_VERSIONS = ('3.4', '4', '5', 'main')
 API_VERSIONS = ('4', '5', 'main')
 
@@ -353,6 +356,22 @@ JSON_KEY_MIGRATIONS: list[tuple[str, str, str | None, str]] = [
 ]
 
 
+# `neighbor <ip> [key value]..., neighbor <ip> [key value]... <action>`, as API 4 names several
+_ONE_NEIGHBOR = rf'[^\s,]+(?:\s+(?:{"|".join(sorted(SELECTOR_KEYS))})\s+[^\s,]+)*'
+SEVERAL_NEIGHBORS = re.compile(
+    rf'^neighbor\s+(?P<first>{_ONE_NEIGHBOR})(?P<others>(?:\s*,\s*neighbor\s+{_ONE_NEIGHBOR})+)\s+(?P<rest>.+)$'
+)
+
+
+def _migrate_several_neighbors(command: str) -> str | None:
+    """The command with its neighbors in one API 6 list, None if it does not name several."""
+    match = SEVERAL_NEIGHBORS.match(command)
+    if not match:
+        return None
+    others = re.sub(r'\s*,\s*neighbor\s+', ', ', match.group('others'))
+    return f'peer [ {match.group("first")}{others} ] {match.group("rest")}'
+
+
 def migrate_api_command(command: str, from_version: str, to_version: str) -> tuple[str, list[str]]:
     """Migrate a single API command between versions.
 
@@ -381,6 +400,11 @@ def migrate_api_command(command: str, from_version: str, to_version: str) -> tup
         result = 'peer * ' + result
         changes.append("Added 'peer *' prefix to withdraw command")
 
+    several = _migrate_several_neighbors(result)
+    if several is not None:
+        changes.append('Changed the list of neighbors to a peer list')
+        return several, changes
+
     # Handle neighbor <ip> commands -> peer <ip> commands
     match = re.match(r'^neighbor\s+(\S+)\s+(.+)$', result)
     if match:
@@ -388,6 +412,13 @@ def migrate_api_command(command: str, from_version: str, to_version: str) -> tup
         rest = match.group(2)
         result = f'peer {peer_ip} {rest}'
         changes.append(f"Changed 'neighbor {peer_ip}' to 'peer {peer_ip}'")
+
+    # The rest of what API 4 has, as the daemon itself translates it
+    if not changes:
+        translated = translate_v4_to_v6(result)
+        if translated is not None:
+            changes.append(f"Changed '{result}' to '{translated}'")
+            result = translated
 
     return result, changes
 
