@@ -59,6 +59,7 @@ from exabgp.bgp.message.update.attribute.community import Communities, Community
 from exabgp.bgp.message.update.attribute.community.extended.communities import (
     ExtendedCommunities,
     ExtendedCommunitiesBase,
+    extended_community_octets,
 )
 from exabgp.bgp.message.update.attribute.community.extended.rt import RouteTarget
 from exabgp.bgp.message.update.attribute.generic import GenericAttribute
@@ -389,20 +390,30 @@ class AttributeCollection(MutableMapping[int, Attribute]):
                 # attempting to add duplicate attribute when not allowed
                 return
 
-            self._str = ''
-            self._json = ''
-
-            # attribute.ID is EXTENDED_COMMUNITY, so attribute is ExtendedCommunitiesBase
-            assert isinstance(attribute, ExtendedCommunitiesBase)
-            existing = self[attribute.ID]
-            assert isinstance(existing, ExtendedCommunitiesBase)
-            for community in attribute.communities:
-                existing.add(community)
-            return
+            attribute = self._merged_communities(self[attribute.ID], attribute)
 
         self._str = ''
         self._json = ''
         self[attribute.ID] = attribute
+
+    @staticmethod
+    def _merged_communities(existing: Attribute, added: Attribute) -> Attribute:
+        """A new attribute holding the extended communities of both.
+
+        Neither is changed: they may be shared, the attributes of an API group are given to
+        each of its routes, and adding to the first gave it the communities of them all.
+        """
+        for attribute in (existing, added):
+            if attribute.GENERIC and not extended_community_octets(attribute):
+                raise ValueError(f'attribute 0x10 {attribute} is not extended communities, it can not be merged')
+        octets = extended_community_octets(existing) + extended_community_octets(added)
+        try:
+            read = ExtendedCommunities.from_packet(octets)
+        except Notify as exc:
+            raise ValueError(f'attribute 0x10 can not be merged: {exc}') from None
+        merged = ExtendedCommunities.make_extended_communities(read.communities)
+        assert len(merged) == len(octets), 'a merge keeps every community'
+        return merged
 
     def copy(self) -> AttributeCollection:
         """A shallow copy: a new mapping over the same attribute objects.

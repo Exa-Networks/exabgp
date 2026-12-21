@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.open.capability.negotiated import Negotiated
@@ -28,6 +28,7 @@ from exabgp.bgp.message.update.attribute.community.extended.community import (
     ExtendedCommunityBase,
     ExtendedCommunityIPv6,
 )
+from exabgp.bgp.message.update.attribute.generic import GenericAttribute
 from exabgp.util.types import Buffer
 
 # Extended Community size constants (RFC 4360, RFC 5701)
@@ -209,6 +210,22 @@ class ExtendedCommunities(ExtendedCommunitiesBase):
 
 
 Attribute.register()(ExtendedCommunities)
+
+
+def extended_community_octets(attribute: Attribute) -> bytes:
+    """The eight-octet communities of the attribute 16 of a route, whichever way it was given.
+
+    An operator can write it as octets, `attribute [ 0x10 0xc0 0x... ]`. It is kept generic
+    then, and sent as written, so what has to know the communities it holds reads them here.
+    Octets which are not a whole number of communities are none.
+    """
+    assert attribute.ID == Attribute.CODE.EXTENDED_COMMUNITY, 'only attribute 16 holds eight-octet communities'
+    if attribute.GENERIC:
+        octets = bytes(cast(GenericAttribute, attribute).data)
+    else:
+        # the attribute stored under EXTENDED_COMMUNITY is the EXTENDED_COMMUNITY attribute
+        octets = bytes(cast(ExtendedCommunities, attribute)._packed)
+    return octets if len(octets) % EXTENDED_COMMUNITY_SIZE == 0 else b''
 
 
 # ===================================================== ExtendedCommunitiesIPv6 (25)
