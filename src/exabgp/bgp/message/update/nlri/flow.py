@@ -131,6 +131,13 @@ class IComponent:
         """Pack the component to wire format. Must be overridden by subclasses."""
         raise NotImplementedError(f'{self.__class__.__name__} must implement pack()')
 
+    def pack_matched(self, received: int) -> bytes:
+        """The component as a peer sent it, each bit a receiver ignores zeroed, and no resizing.
+
+        `received` is the octet it started with on the wire: for an operation, its operator.
+        """
+        raise NotImplementedError(f'{self.__class__.__name__} must implement pack_matched()')
+
     @classmethod
     def make(cls, bgp: Buffer) -> tuple[IComponent, Buffer]:
         """Unpack component from wire format. Must be overridden by subclasses."""
@@ -311,6 +318,11 @@ class IPrefix4(IComponent, IPrefix, FlowIPv4):
         """Alias for pack() - backwards compatibility."""
         return self.pack()
 
+    def pack_matched(self, received: int) -> bytes:
+        """pack() without the bits past the length, whose value RFC 4271 4.3 calls irrelevant."""
+        mask = self._packed[0]
+        return bytes([self.ID, mask]) + CIDR.clear_host_bits(self._packed[1:], mask)
+
     def short(self) -> str:
         return str(self.cidr)
 
@@ -424,6 +436,10 @@ class IPrefix6(IComponent, IPrefix, FlowIPv6):
         """Alias for pack() - backwards compatibility."""
         return self.pack()
 
+    def pack_matched(self, received: int) -> bytes:
+        """pack(), which writes the matched bits and zeroes the padding (RFC 8956 3.1)."""
+        return self.pack()
+
     def short(self) -> str:
         return f'{self.cidr}/{self._offset}'
 
@@ -506,6 +522,15 @@ class IOperation(IComponent):
         length, value = self.encode(self.value)
         op = self.operations | _len_to_bit(length)
         return bytes([op]) + value
+
+    def pack_matched(self, received: int) -> bytes:
+        """The operator and the value, without the bits the operator and a bitmask reserve.
+
+        The width is the sender's and is kept: RFC 8955 5.1 orders two flows by the octets of
+        their components, so 80 in one octet and 80 in two are two NLRI.
+        """
+        operator = self.operations | received & (CommonOperator.EOL | CommonOperator.LEN)
+        return bytes([operator]) + int(self.value).to_bytes(CommonOperator.length(received), 'big')
 
     def pack_operation(self) -> Buffer:
         """Alias for pack() - backwards compatibility."""
@@ -1071,7 +1096,7 @@ class Flow(NLRI):
     - Builder mode: created empty for config, rules added via add()
     """
 
-    __slots__ = ('_packed_stale', '_rd_override', '_rules_cache')
+    __slots__ = ('_packed_stale', '_rd_override', '_received_key', '_rules_cache')
 
     nexthop: Any
 
@@ -1088,6 +1113,8 @@ class Flow(NLRI):
         self._rules_cache: dict[int, list[IComponent]] | None = None
         self._packed_stale = False
         self._rd_override: RouteDistinguisher | None = None
+        # what identifies a received flow, when it is not _packed: see _without_ignored_bits
+        self._received_key: bytes | None = None
 
     @classmethod
     def make_flow(
@@ -1426,6 +1453,7 @@ class Flow(NLRI):
         # Update _packed and clear stale flag
         self._packed = components
         self._packed_stale = False
+        self._received_key = None  # it was the key of the octets just replaced
 
         return self._encode_length(components)
 
@@ -1447,8 +1475,28 @@ class Flow(NLRI):
     def _route_key(self) -> bytes:
         """What names this flow in the RIB, whatever its Path Identifier: the filter, as encoded."""
         if not self._packed_stale and self._packed:
-            return bytes(self._encode_length(self._packed))
+            key = self._packed if self._received_key is None else self._received_key
+            return bytes(self._encode_length(key))
         return bytes(self._pack_from_rules())
+
+    def _without_ignored_bits(self) -> bytes:
+        """The octets a peer sent with each bit a receiver ignores zeroed.
+
+        The padding of a prefix, the reserved bits of an operator or a bitmask and the AND of a
+        first operator say nothing of the packets matched. The rules leave them out, so with
+        them in the key one filter was two routes shown alike, and withdrawing it as it is
+        shown left the other. Every component keeps its size, so what was written so far is
+        also how far _packed was read.
+        """
+        wire = self._packed
+        key = bytearray(wire[:8]) if self.safi in (SAFI.flow_vpn,) else bytearray()
+        for ID in sorted(self.rules):
+            if decode[self.afi][ID] != 'prefix':  # a prefix packs its type itself
+                key.append(ID)
+            for rule in self.rules[ID]:
+                key += rule.pack_matched(wire[len(key)])
+        assert len(key) == len(wire), 'only bits are cleared, no octet comes or goes'
+        return bytes(key)
 
     def index(self) -> bytes:
         # the path identifier is part of the route: two flows with one match and two
@@ -1465,6 +1513,10 @@ class Flow(NLRI):
         if self.addpath is PathInfo.DISABLED:
             return self.index()
         return bytes(Family.index(self)) + self._route_key()
+
+    def __hash__(self) -> int:
+        # the key __eq__ compares: the octets sent can differ between two equal flows
+        return hash(self.index())
 
     def carries_path_info(self) -> bool:
         return self.addpath is not PathInfo.DISABLED
@@ -1516,6 +1568,7 @@ class Flow(NLRI):
         new._rules_cache = self._rules_cache
         new._packed_stale = self._packed_stale
         new._rd_override = self._rd_override
+        new._received_key = self._received_key
         return new
 
     def __deepcopy__(self, memo: dict[Any, Any]) -> Flow:
@@ -1529,6 +1582,7 @@ class Flow(NLRI):
         new._rules_cache = deepcopy(self._rules_cache, memo)
         new._packed_stale = self._packed_stale
         new._rd_override = deepcopy(self._rd_override, memo) if self._rd_override else None
+        new._received_key = self._received_key  # bytes - immutable
         return new
 
     def _json_members(self, compact: bool = False) -> list[str]:
@@ -1628,6 +1682,9 @@ class Flow(NLRI):
                         'components are incompatible (mix ipv4/ipv6)',
                     )
 
+            # here and not in __init__: a configured flow is keyed on what it sends
+            key = nlri._without_ignored_bits()
+            nlri._received_key = None if key == packed else key
             return nlri, over
         except Notify:
             return NLRI.INVALID, over
