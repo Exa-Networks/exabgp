@@ -714,6 +714,8 @@ class Processes:
                 self._ackjson[process] = False
                 # Initialize per-process ACK state (process config overrides global default)
                 self._ack[process] = configuration.get('ack', self._default_ack)
+                # what the helper before it asked for with `session sync` went with it
+                self._sync.pop(process, None)
 
                 self._spawn(process, run, self._child_environment(process, configuration))
                 self._started[process] = dict(configuration)
