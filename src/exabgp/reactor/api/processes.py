@@ -253,6 +253,9 @@ class Processes:
         # Write queue for async mode (process_name -> deque of strings to write)
         self._write_queue: dict[str, collections.deque[bytes]] = {}
         self._command_queue: collections.deque[tuple[str, str]] = collections.deque()
+        # how many of the queued commands of each helper were left by one which is gone: they
+        # are ahead of any its successor, which has the same name, writes
+        self._left_behind: dict[str, int] = {}
         # called when a helper wrote, went away or has a line to be sent: the reactor sets
         # it to end its idle wait
         self.wake: Callable[[], None] = _nobody_to_wake
@@ -399,20 +402,36 @@ class Processes:
         self._drop_reader(process_name, 'terminating')
 
         del self._process[process_name]
-        # nothing will ever complete the partial line, and the group buffer is dead too
-        from exabgp.reactor.api.command.group import clear_group
-
+        # nothing will ever complete the partial line
         self._buffer.pop(process_name, None)
         self._decoder.pop(process_name, None)
         self._started.pop(process_name, None)
         self._pipe_full_since.pop(process_name, None)
         self._cut_answer.discard(process_name)
         self._write_queue.pop(process_name, None)
-        clear_group(process_name)
+        self._leave_behind(process_name)
         self._update_fds()
         thread = Thread(target=self._terminate_run, args=(process, process_name))
         thread.start()
         return thread
+
+    def _leave_behind(self, process_name: str) -> None:
+        """Count what a helper which is gone has queued: its group ends with the last of it.
+
+        A group it began may be ended by a command still queued, and one still queued may begin
+        a group. received_async drops the group once they are all applied.
+        """
+        queued = sum(1 for name, _ in self._command_queue if name == process_name)
+        self._left_behind[process_name] = queued
+        if not queued:
+            self._end_left_behind(process_name)
+
+    def _end_left_behind(self, process_name: str) -> None:
+        """Drop the group of a helper which is gone, once the last command it left is applied."""
+        from exabgp.reactor.api.command.group import clear_group
+
+        del self._left_behind[process_name]
+        clear_group(process_name)
 
     def _terminate_run(self, process: subprocess.Popen[bytes], process_name: str) -> None:
         try:
@@ -1119,7 +1138,15 @@ class Processes:
             # take the queue with it (a helper stopped, a reload)
             if not self._command_queue:
                 return
-            yield self._command_queue.popleft()
+            service, command = self._command_queue.popleft()
+            left = self._left_behind.get(service, 0)
+            # before it is applied: were applying it to stop the helper, what that one leaves
+            # behind is counted then
+            if left:
+                self._left_behind[service] = left - 1
+            yield service, command
+            if self._left_behind.get(service) == 0:
+                self._end_left_behind(service)
 
     def _resume_readers(self) -> None:
         """Read again the helpers paused on a full queue, once it has room for a pass more."""
