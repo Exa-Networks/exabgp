@@ -62,6 +62,11 @@ NOT_A_ROUTE_VALUE = {
     'States.EXIT',
     'States.UP',
     'Listener.STOPPED',
+    # where the CLI socket helper is with the daemon, which no route holds
+    'Resync.DONE',
+    'Resync.LAST_DONE',
+    'Resync.NONE',
+    'Resync.PONG',
     # `type(x) is Y.__repr__` and similar, which are not singleton comparisons at all
     'ExtendedCommunityBase.__repr__',
 }

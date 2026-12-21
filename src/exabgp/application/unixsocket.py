@@ -25,6 +25,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import NoReturn
 
 from exabgp.reactor.network.error import error
 from exabgp.util.backlog import Backlog
@@ -59,6 +60,35 @@ ANSWER_READ_SIZE = 64 * kb
 TURN_AWAY_DRAIN_SIZE = 64 * kb
 TURN_AWAY_DRAIN_SECONDS = 0.2
 
+# what a client may have waiting to be given to the daemon before we stop reading from it
+HELD_SIZE = mb
+
+# how long the daemon says nothing, with a client kept waiting, before we ask where it is, and
+# how often we look: `exabgp cli` waits half a second for the answer to its first ping
+SILENCE_SECONDS = 0.2
+# how many pings in a row are answered with nothing else said before the daemon is done: it runs
+# what it read in the same pass, but for a connection coming in, which can put it off by two
+QUIET_ROUND_TRIPS = 3
+POLL_MILLISECONDS = 1000
+POLL_WAITING_MILLISECONDS = 100
+
+# what ends an answer, and what the daemon says when it drops the commands it has not run
+TERMINATORS = (b'done\n', b'error\n')
+QUEUE_CLEARED = (b'asynchronous queue cleared\n', b'{"status": "asynchronous queue cleared"}\n')
+
+SESSION_ACK_ENABLE = b'session ack enable\n'
+
+# the commands which change whether commands are acknowledged, as API 6 and API 4 write them
+ACK_ENABLE = (b'session ack enable', b'enable-ack')
+ACK_DISABLE = (b'session ack disable', b'disable-ack')
+ACK_SILENCE = (b'session ack silence', b'silence-ack')
+RESET = (b'session reset', b'reset')
+
+# our own ping asks for text, which tells its answer from the JSON the CLI asks for
+OUR_PING = b'session ping text\n'
+PING = (b'session ping', b'ping')
+TEXT_PONG = b'pong '
+
 
 class ResponseType(Enum):
     """Type of response from ExaBGP reactor."""
@@ -75,10 +105,177 @@ class ClientConnection:
     fd: int
     write_queue: deque[bytes] = field(default_factory=deque)
     connected_at: float = 0.0
+    queued: int = 0  # bytes in write_queue
 
     def __post_init__(self) -> None:
         if self.connected_at == 0.0:
             self.connected_at = time.time()
+
+    def queue(self, line: bytes) -> None:
+        """Have a line sent, in pieces: what a socket does not take of a piece is copied to be kept."""
+        for start in range(0, len(line), ANSWER_READ_SIZE):
+            self.write_queue.append(line[start : start + ANSWER_READ_SIZE])
+        self.queued += len(line)
+
+    def flush(self) -> bool:
+        """Send what the socket takes of what is queued, False once the client is gone."""
+        while self.write_queue:
+            line = self.write_queue[0]
+            try:
+                sent = self.socket.send(line)
+            except OSError as exc:
+                # a blocked socket is tried again once it has room
+                return exc.errno in error.block
+            self.queued -= sent
+            if sent != len(line):
+                # Partial send - update buffer
+                self.write_queue[0] = line[sent:]
+                return True
+            self.write_queue.popleft()
+        return True
+
+
+class Resync(Enum):
+    """Where we are in finding out that the daemon is done with the commands it was given."""
+
+    NONE = 'none'  # we are not
+    PONG = 'pong'  # a ping was sent, its pong is to come
+    DONE = 'done'  # it came and another was sent: `done` is next, if commands are acknowledged
+    LAST_DONE = 'last-done'  # the last pong came, and only its `done` is to come
+
+
+class Exchange:
+    """Whose commands the daemon has been given, and has not all answered.
+
+    Nothing in an answer says which command it is for, and they do not come in the order the
+    commands were given: the daemon runs some of them at once, `session ping`, and others,
+    `rib show`, once it has read all there was to read. What is certain is that each command
+    ends with one `done` or `error`. So the daemon is only given the commands of one client at
+    a time, and what it says is for that client until it has said as many.
+
+    That count can be wrong. The daemon stops acknowledging, unasked, when its answers are not
+    read, and a command given just before `session ack disable` may lose its `done`. When it is
+    silent with another client waiting, we ping it. A silence proves nothing, a command can be
+    long, so nothing is assumed until it answers. A pong is said as the ping is read, before
+    what was read with it is run: only once QUIET_ROUND_TRIPS more pings are answered, and
+    nothing else was heard meanwhile, is all that was asked before over.
+    """
+
+    def __init__(self) -> None:
+        self.owner: int | None = None
+        # the ends of answers to come: those of the commands up to the first `session reset`,
+        # then of those from it to the next one, as it drops commands which are then not answered
+        self._ends: deque[int] = deque([0])
+        self._acknowledged = True
+        self._text_pings = 0  # those of the client, answered before ours
+        self._resync = Resync.NONE
+        self._quiet_round_trips = 0
+        self._heard_since_ping = False
+        self._last_activity = 0.0
+        self.ping_due = False  # the caller sends OUR_PING, and clears this
+
+    def busy(self) -> bool:
+        """Whether the daemon still has something to say to the owner."""
+        return self._resync is not Resync.NONE or any(self._ends)
+
+    def may_ask(self, client: int) -> bool:
+        return self._resync is Resync.NONE and (self.owner == client or not self.busy())
+
+    def sent(self, owner: int | None, line: bytes) -> None:
+        """The daemon was given this command."""
+        assert owner == self.owner or not self.busy(), 'one client is answered at a time'
+        assert self._resync is Resync.NONE, 'nothing is asked until we know where the daemon is'
+        self.owner = owner
+        self._last_activity = time.monotonic()
+        if line.startswith(b'debug '):
+            return  # it is logged, and not answered
+        words = line.removeprefix(b'text ').split()
+
+        def names(commands: tuple[bytes, ...]) -> bool:
+            return any(words[: len(command.split())] == command.split() for command in commands)
+
+        answered = self._acknowledged
+        if names(ACK_ENABLE):
+            answered = self._acknowledged = True
+        elif names(ACK_DISABLE):
+            # this one is answered, the next ones are not
+            answered, self._acknowledged = True, False
+        elif names(ACK_SILENCE):
+            answered = self._acknowledged = False
+        if names(PING) and b'text' in line.lower().removeprefix(b'text ').split():
+            self._text_pings += 1
+        if not answered:
+            return
+        if names(RESET):
+            self._ends.append(0)
+        self._ends[-1] += 1
+
+    def left(self, client: int) -> None:
+        """The client is gone: what it is still to be told is for nobody."""
+        if self.owner == client:
+            self.owner = None
+
+    def kept_waiting(self) -> None:
+        """A client is not given its turn: ask the daemon where it is, if it says nothing."""
+        if not self.busy() or time.monotonic() - self._last_activity < SILENCE_SECONDS:
+            return
+        # not twice: the first pong is still to come, however long that takes. But the `done`
+        # after one does not come late, so without it we have to start again.
+        if self._resync in (Resync.NONE, Resync.LAST_DONE):
+            self._ping()
+            # what was asked before it may only be run after it is answered
+            self._heard_since_ping = True
+
+    def _ping(self) -> None:
+        self._resync = Resync.PONG
+        self._heard_since_ping = False
+        self.ping_due = True
+
+    def _over(self) -> None:
+        """Nothing asked before now is still to be answered."""
+        self._resync = Resync.NONE
+        self._ends = deque([0])
+        self._text_pings = 0
+
+    def heard(self, line: bytes) -> bool:
+        """Take account of a line the daemon said, True if it answers us and not a client."""
+        self._last_activity = time.monotonic()
+        if self._resync in (Resync.DONE, Resync.LAST_DONE):
+            # the pong and its `done` are said together, so this tells if there is one
+            self._acknowledged = line in TERMINATORS
+            if self._resync is Resync.DONE:
+                self._resync = Resync.PONG
+            else:
+                self._over()
+            if self._acknowledged:
+                return True
+        if line.startswith(TEXT_PONG):
+            if self._text_pings:
+                self._text_pings -= 1
+            elif self._resync is Resync.PONG:
+                self._ponged()
+                return True
+        self._heard_since_ping = True
+        self._count(line)
+        return False
+
+    def _ponged(self) -> None:
+        """Our ping was answered: once more, unless enough of them were with nothing else said."""
+        self._quiet_round_trips = 0 if self._heard_since_ping else self._quiet_round_trips + 1
+        if self._quiet_round_trips < QUIET_ROUND_TRIPS:
+            self._ping()
+            self._resync = Resync.DONE
+        elif self._acknowledged:
+            self._resync = Resync.LAST_DONE
+        else:
+            self._over()
+
+    def _count(self, line: bytes) -> None:
+        if line in QUEUE_CLEARED and len(self._ends) > 1:
+            # the commands before the reset are answered, or were dropped
+            self._ends.popleft()
+        elif line in TERMINATORS and self._ends[0]:
+            self._ends[0] -= 1
 
 
 class ResponseRouter:
@@ -87,9 +284,12 @@ class ResponseRouter:
     Thread-safe response routing with request ID tracking.
     - Fix 1: Request IDs allow correlating responses to specific client commands
     - Fix 2: Lock protects active_command_client from race conditions
+    - the exchange says which client the daemon is answering; the active client is only
+      used when it is answering none, acknowledgements being off
     """
 
     def __init__(self) -> None:
+        self.exchange = Exchange()
         self.active_command_client: int | None = None  # fd of client executing command
         self.lock = threading.Lock()  # Fix 2: Protect active_command_client
         # Fix 1: Track pending requests by request_id -> client_fd
@@ -169,8 +369,11 @@ class ResponseRouter:
         if response_type == ResponseType.BROADCAST:
             # Send to ALL clients
             for client in clients.values():
-                client.write_queue.append(line)
-        else:
+                client.queue(line)
+            return
+
+        owner, answering = self.exchange.owner, self.exchange.busy()
+        if not self.exchange.heard(line):
             # Fix 1: Try to route by request_id first
             request_id = self._extract_request_id(line_str)
             target_client: int | None = None
@@ -178,12 +381,15 @@ class ResponseRouter:
             with self.lock:
                 if request_id and request_id in self.pending_requests:
                     target_client = self.pending_requests[request_id]
+                elif answering:
+                    # nobody, when the client has left
+                    target_client = owner
                 elif self.active_command_client:
                     target_client = self.active_command_client
 
                 # Route to target client
                 if target_client and target_client in clients:
-                    clients[target_client].write_queue.append(line)
+                    clients[target_client].queue(line)
 
                     # Clear tracking after done/error
                     stripped = line_str.strip()
@@ -286,6 +492,11 @@ class Control:
         # Legacy single-client tracking (for backward compatibility)
         self.client_socket: socket.socket | None = None
         self.client_fd: int | None = None
+        # the commands of a client which left before they could be given to the daemon are kept
+        # as those of a client numbered below zero, which no descriptor is
+        self._departed = 0
+        # what the client has yet to be sent goes with it, and is never the next one's
+        self._client: ClientConnection | None = None
 
         # The daemon's end: its commands go out on stdout, its answers come in on stdin
         self._stdin = 0
@@ -293,7 +504,7 @@ class Control:
 
         # What loop() reads from each descriptor, where it forwards it, and what it holds
         self._read: dict[int, Callable[[int], bytes]] = {}
-        self._write: dict[int, Callable[[bytes], int] | None] = {}
+        self._write: dict[int, Callable[[bytes], int]] = {}
         self._backlog: dict[int, Backlog] = {}
         self._store: dict[int, bytes] = {}
 
@@ -475,17 +686,19 @@ class Control:
 
     def read_on(self, reading: list[int | None]) -> list[int]:
         """Poll file descriptors for readable data."""
-        sleep_time = 1000  # 1 second timeout
+        sleep_time = POLL_WAITING_MILLISECONDS if self._waiting() else POLL_MILLISECONDS
 
         # a client which has answers waiting is also looked at for room to take more of them
         waiting = self._clients_behind()
         poller = select.poll()
         for io in reading:
             if io is not None:
-                room = select.POLLOUT if io in waiting else 0
-                poller.register(
-                    io, room | select.POLLIN | select.POLLPRI | select.POLLHUP | select.POLLNVAL | select.POLLERR
-                )
+                wanted = select.POLLOUT if io in waiting else 0
+                # a client whose commands wait for their turn is not read past a point: it is
+                # the one which waits then, in its own write
+                if io not in self._store or self._held(io) < HELD_SIZE:
+                    wanted |= select.POLLIN | select.POLLPRI
+                poller.register(io, wanted | select.POLLHUP | select.POLLNVAL | select.POLLERR)
 
         ready = []
         for io, event in poller.poll(sleep_time):
@@ -493,10 +706,10 @@ class Control:
                 ready.append(io)
             elif event & select.POLLHUP or event & select.POLLERR or event & select.POLLNVAL:
                 # Connection closed or error
-                if io == self.client_fd:
-                    # Client disconnected - close socket but add to ready so main loop cleans up
-                    self.cleanup_client()
-                    ready.append(io)  # Add to ready so main loop can clean up data structures
+                if io in self._store and io != self._stdin:
+                    # Client disconnected - what it sent before it left is still to be read,
+                    # and the end of it is what has the main loop clean up
+                    ready.append(io)
                 else:
                     # stdin/server socket issue
                     sys.exit(1)
@@ -504,11 +717,13 @@ class Control:
 
     def _clients_behind(self) -> set[int]:
         """The clients which have been sent only part of what is for them."""
+        return {fd for fd, client in self._connected().items() if client.write_queue}
+
+    def _connected(self) -> dict[int, ClientConnection]:
+        """The clients there are, in either mode."""
         if self.multi_client_mode:
-            return {fd for fd, client in self.clients.items() if client.write_queue}
-        if self.client_fd and b'\n' in self._store[self._stdin]:
-            return {self.client_fd}
-        return set()
+            return self.clients
+        return {self._client.fd: self._client} if self._client else {}
 
     def _grow(self, source: int, chunk: bytes) -> None:
         """store only grows here, so the cap is only checked here.
@@ -528,19 +743,38 @@ class Control:
             sys.stderr.flush()
             sys.exit(1)
 
-    def _forget(self, fd: int) -> None:
-        """Drop the buffers of a client which has gone."""
+    def _client_left(self, fd: int) -> None:
+        """Drop the buffers of a client which has gone, but for the commands it was waiting to give."""
+        self.response_router.exchange.left(fd)
         self._read.pop(fd, None)
         self._write.pop(fd, None)
-        self._backlog.pop(fd, None)
-        self._store.pop(fd, None)
+        backlog = self._backlog.pop(fd)
+        held = self._store.pop(fd) + b''.join(backlog.popleft() for _ in range(len(backlog)))
+        commands = held[: held.rfind(b'\n') + 1]
+        if not commands:
+            return
+        self._departed -= 1
+        self._write[self._departed] = self._client_writer(self._departed)
+        self._backlog[self._departed] = Backlog()
+        self._store[self._departed] = commands
+        if sum(len(self._store[source]) for source in self._store if source < 0) > MAX_BACKLOG_SIZE:
+            self._too_much_memory()
+
+    def _held(self, source: int) -> int:
+        """How much a client has waiting for its turn: nothing, while it has no whole command."""
+        store = self._store[source]
+        return len(store) + self._backlog[source].nbytes if b'\n' in store else 0
 
     def _check_memory(self, source: int) -> None:
         """Memory limit check, on the bytes queued and not on the number of sources."""
         if self._backlog[source].nbytes + len(self._store[source]) > MAX_BACKLOG_SIZE:
-            sys.stderr.write('using too much memory - exiting\n')
-            sys.stderr.flush()
-            sys.exit(1)
+            self._too_much_memory()
+
+    @staticmethod
+    def _too_much_memory() -> NoReturn:
+        sys.stderr.write('using too much memory - exiting\n')
+        sys.stderr.flush()
+        sys.exit(1)
 
     def _consume(self, source: int) -> None:
         size = ANSWER_READ_SIZE if source == self._stdin else COMMAND_READ_SIZE
@@ -553,11 +787,14 @@ class Control:
     def _enable_ack(self) -> None:
         """Enable ACK for this CLI control process (v6 API format)."""
         try:
-            os.write(self._stdout, b'session ack enable\n')
+            os.write(self._stdout, SESSION_ACK_ENABLE)
             # Read and discard the 'done' response
             poller = select.poll()
             poller.register(self._stdin, select.POLLIN)
-            if poller.poll(1000):
+            if not poller.poll(1000):
+                # it is still to come, and is not the answer to what the first client asks
+                self.response_router.exchange.sent(None, SESSION_ACK_ENABLE)
+            else:
                 response = b''
                 while b'\n' not in response:
                     chunk = os.read(self._stdin, 1024)
@@ -578,14 +815,6 @@ class Control:
                 return b''
             sys.exit(1)
 
-    def _std_writer(self, line: bytes) -> int:
-        try:
-            return os.write(self._stdout, line)
-        except OSError as exc:
-            if exc.errno in error.block:
-                return 0
-            sys.exit(1)
-
     def _socket_reader(self, number: int) -> bytes:
         if not self.client_socket:
             return b''
@@ -601,18 +830,6 @@ class Control:
             # Client disconnected with error
             self.cleanup_client()
             return b''
-
-    def _socket_writer(self, line: bytes) -> int:
-        if not self.client_socket:
-            return 0
-        try:
-            return self.client_socket.send(line)
-        except OSError as exc:
-            if exc.errno in error.block:
-                return 0
-            # Client disconnected
-            self.cleanup_client()
-            return 0
 
     def _client_reader(self, client_fd: int) -> Callable[[int], bytes]:
         """What reads one client's commands in multi client mode."""
@@ -635,17 +852,20 @@ class Control:
         return reader
 
     def _client_writer(self, client_fd: int) -> Callable[[bytes], int]:
-        """What forwards one client's commands to the daemon, and marks it as the one to answer."""
+        """What forwards a client's commands to the daemon, and marks it as the one to answer."""
 
         def writer(line: bytes) -> int:
             # Fix 2: Use thread-safe setter for active client
             self.response_router.set_active_client(client_fd)
             try:
-                return os.write(self._stdout, line)
+                sent = os.write(self._stdout, line)
             except OSError as exc:
                 if exc.errno in error.block:
                     return 0
                 sys.exit(1)
+            if sent == len(line):
+                self.response_router.exchange.sent(client_fd, line)
+            return sent
 
         return writer
 
@@ -725,12 +945,10 @@ class Control:
 
         # Initialize data structures for client
         self._read[self.client_fd] = self._socket_reader
-        self._write[self.client_fd] = self._std_writer  # Forward socket commands to ExaBGP stdout
+        self._write[self.client_fd] = self._client_writer(self.client_fd)
         self._backlog[self.client_fd] = Backlog()
         self._store[self.client_fd] = b''
-
-        # Update write destinations
-        self._write[self._stdin] = self._socket_writer  # Forward ExaBGP responses to socket
+        self._client = ClientConnection(socket=new_socket, fd=self.client_fd)
 
     def _read_multi(self, ready: list[int]) -> None:
         for client_fd in list(self.clients.keys()):
@@ -739,24 +957,22 @@ class Control:
                 # Check if client disconnected
                 if client_fd not in self.clients:
                     # Cleanup happened in socket reader
-                    self._forget(client_fd)
+                    self._client_left(client_fd)
 
-    def _read_single(self, ready: list[int]) -> bool:
-        """Read the client's commands, True if it has left."""
+    def _read_single(self, ready: list[int]) -> None:
+        """Read the client's commands."""
         if not (self.client_fd and self.client_fd in ready):
-            return False
+            return
         self._consume(self.client_fd)
         # Check if client disconnected (empty read)
         if not (self.client_fd and not self.client_socket):
-            return False
+            return
 
-        # Cleanup happened in socket_reader/socket_writer. The daemon is not told: it keeps
-        # no list of clients, and the 'done' answering a 'bye' could reach the next client
-        # as the answer to its first command.
-        self._forget(self.client_fd)
-        self._write[self._stdin] = None
+        # Cleanup happened in socket_reader, or when an answer could not be sent. The daemon is
+        # not told: it keeps no list of clients, so there is nothing for it to forget.
+        self._client_left(self.client_fd)
+        self._client = None
         self.client_fd = None  # Clear fd after cleanup
-        return True
 
     def _forward_lines(self, source: int, writer: Callable[[bytes], int]) -> None:
         """Hand the complete lines held for source to writer, until it takes no more."""
@@ -765,8 +981,7 @@ class Control:
             sent = 1
             # bounded: each turn hands over part of what is held, or is the last
             while sent and (end := held.find(b'\n', taken) + 1):
-                # not always the whole line: a socket takes what its buffer has room for
-                sent = writer(held[taken : min(end, taken + ANSWER_READ_SIZE)])
+                sent = writer(held[taken:end])
                 taken += sent
             self._store[source] = held[taken:]
 
@@ -776,56 +991,53 @@ class Control:
             self._grow(source, self._backlog[source].popleft())
 
     def _route_daemon_output(self) -> None:
-        """Multi client: queue each line from the daemon for the client(s) it is for."""
+        """Queue each line from the daemon for the client(s) it is for."""
         *lines, self._store[self._stdin] = self._store[self._stdin].split(b'\n')
         for line in lines:
-            self.response_router.route_response(line + b'\n', self.clients)
+            if self._client:
+                # the only one there is, it hears what no command explains too
+                self.response_router.set_active_client(self._client.fd)
+            self.response_router.route_response(line + b'\n', self._connected())
 
-        if self._backlog[self._stdin]:
-            self._grow(self._stdin, self._backlog[self._stdin].popleft())
+        if self._client and self._client.queued > MAX_BACKLOG_SIZE:
+            self._too_much_memory()
 
     def _flush_client_queues(self) -> None:
-        for client_fd in list(self.clients.keys()):
-            if client_fd not in self.clients:
+        for client_fd, client in list(self._connected().items()):
+            if client.flush():
                 continue
-            client = self.clients[client_fd]
-            while client.write_queue:
-                line = client.write_queue[0]
-                try:
-                    sent = client.socket.send(line)
-                except OSError as exc:
-                    if exc.errno not in error.block:
-                        # Client disconnected
-                        self._disconnect_client(client_fd)
-                        self._forget(client_fd)
-                    break  # a blocked socket is tried again next time round
-                if sent != len(line):
-                    # Partial send - update buffer
-                    client.write_queue[0] = line[sent:]
-                    break
-                client.write_queue.popleft()
+            # Client disconnected
+            if self.multi_client_mode:
+                self._disconnect_client(client_fd)
+                self._client_left(client_fd)
+            else:
+                self.cleanup_client()
+
+    def _waiting(self) -> list[int]:
+        """The clients with a command to give the daemon, those which waited longest first."""
+        return [source for source in self._write if b'\n' in self._store[source]]
 
     def _forward_client_commands(self) -> None:
-        """Multi client: pass each client's complete commands to the daemon."""
-        for client_fd in list(self.clients.keys()):
-            if client_fd not in self.clients or client_fd not in self._store:
+        """Pass the complete commands of clients to the daemon, one client at a time."""
+        exchange = self.response_router.exchange
+        waiting = self._waiting()
+        for source in waiting:
+            if not exchange.may_ask(source):
                 continue
-            writer = self._write.get(client_fd)
-            if writer:
-                self._forward_lines(client_fd, writer)
+            if exchange.busy() and len(waiting) > 1:
+                # its turn lasts until it is answered, as long as no other one waits
+                continue
+            self._forward_lines(source, self._write[source])
+            # its next turn comes after that of every other client
+            self._write[source] = self._write.pop(source)
+            if source < 0:
+                self._client_left(source)
 
-    def _write_single(self) -> None:
-        """Single client: forward both ways, or drop what the daemon says with no one to hear it."""
-        for source in list(self._store.keys()):
-            if source not in self._store:
-                continue
-            writer = self._write.get(source)
-            if not writer:
-                # No client connected, discard data
-                self._store[source] = b''
-                self._backlog[source].clear()
-                continue
-            self._forward_lines(source, writer)
+        if self._waiting():
+            exchange.kept_waiting()
+        if exchange.ping_due:
+            exchange.ping_due = False
+            os.write(self._stdout, OUR_PING)
 
     def loop(self) -> None:
         """Main event loop."""
@@ -836,7 +1048,7 @@ class Control:
 
         # Data structures for buffering
         self._read = {standard_in: self._std_reader}
-        self._write = {standard_in: None}  # Will be set to socket_writer when client connects
+        self._write = {}
         self._backlog = {standard_in: Backlog()}
         self._store = {standard_in: b''}
 
@@ -848,8 +1060,8 @@ class Control:
 
             ready = self.read_on(reading)
 
-            if not ready and not self.client_socket and not self.clients:
-                # Timeout, no client - continue waiting
+            if not ready and not self.client_socket and not self.clients and not self._waiting():
+                # Timeout, no client, nor a command one left with us - continue waiting
                 continue
 
             # Accept new client connection, unless it has to wait for another one to be read:
@@ -865,21 +1077,17 @@ class Control:
             # Read from client sockets
             if self.multi_client_mode:
                 self._read_multi(ready)
-            elif self._read_single(ready):
-                # the client left, and nothing is left to forward this time round
-                continue
+            else:
+                self._read_single(ready)
 
             # Read from stdin (ExaBGP responses)
             if standard_in in ready:
                 self._consume(standard_in)
 
             # Write pending data
-            if self.multi_client_mode:
-                self._route_daemon_output()
-                self._flush_client_queues()
-                self._forward_client_commands()
-            else:
-                self._write_single()
+            self._route_daemon_output()
+            self._flush_client_queues()
+            self._forward_client_commands()
 
     def run(self) -> None:
         """Run the socket server."""

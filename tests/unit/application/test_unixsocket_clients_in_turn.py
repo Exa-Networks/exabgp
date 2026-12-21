@@ -55,7 +55,9 @@ def test_what_a_client_wrote_before_leaving_is_still_run(helper: Helper) -> None
     second.sendall(b'three\n')
     helper.resume()
 
-    assert [helper.daemon_reads(), helper.daemon_reads()] == ['two', 'three']
+    assert helper.daemon_reads() == 'two'
+    helper.daemon_says(b'done\ndone\n')
+    assert helper.daemon_runs() == 'three'
 
 
 def test_a_client_is_turned_away_while_another_one_is_connected(helper: Helper) -> None:

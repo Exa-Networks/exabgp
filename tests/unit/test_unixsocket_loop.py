@@ -185,7 +185,7 @@ def test_a_client_leaving_frees_the_socket_and_says_nothing(single: Helper) -> N
     single.daemon_hears_nothing()
 
     # what the daemon says with no client connected goes nowhere
-    single.daemon_says(b'stale\n')
+    single.daemon_says(b'stale\ndone\n')
     time.sleep(0.3)
 
     second = single.connect()
@@ -235,8 +235,12 @@ def test_an_event_goes_to_every_client(multi: Helper) -> None:
     # the helper only knows a client once it has accepted it, which a command proves
     first.sendall(b'one\n')
     assert multi.daemon_reads() == 'one'
+    multi.daemon_says(b'done\n')
+    assert received(first, b'done\n') == b'done\n'
     second.sendall(b'two\n')
     assert multi.daemon_reads() == 'two'
+    multi.daemon_says(b'done\n')
+    assert received(second, b'done\n') == b'done\n'
 
     multi.daemon_says(b'neighbor 127.0.0.1 up\n')
     assert received(first, b'neighbor 127.0.0.1 up\n') == b'neighbor 127.0.0.1 up\n'
@@ -248,6 +252,7 @@ def test_a_client_past_the_maximum_is_turned_away(multi: Helper) -> None:
     second = multi.connect()
     first.sendall(b'one\n')
     assert multi.daemon_reads() == 'one'
+    multi.daemon_says(b'done\n')
     second.sendall(b'two\n')
     assert multi.daemon_reads() == 'two'
 
@@ -264,12 +269,14 @@ def test_a_client_leaving_frees_its_place_and_says_nothing(multi: Helper) -> Non
     second = multi.connect()
     first.sendall(b'one\n')
     assert multi.daemon_reads() == 'one'
+    multi.daemon_says(b'done\n')
     second.sendall(b'two\n')
     assert multi.daemon_reads() == 'two'
 
     first.close()
     second.sendall(b'three\n')
     assert multi.daemon_reads() == 'three'
+    multi.daemon_says(b'done\ndone\n')
 
     third = multi.connect()
     third.sendall(b'four\n')

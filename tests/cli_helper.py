@@ -20,6 +20,10 @@ import time
 TIMEOUT = 10.0
 READ_SIZE = 65536
 
+# what the helper asks when the daemon has kept a client waiting, and the first line it is answered
+PING = 'session ping text'
+PONG = b'pong 7f1c active=true\n'
+
 HELPER = """
 import socket
 import sys
@@ -70,6 +74,17 @@ class Helper:
             self._heard += chunk
         line, self._heard = self._heard.split(b'\n', 1)
         return line.decode()
+
+    def daemon_runs(self) -> str:
+        """The next command of a client, the pings of the helper itself being answered."""
+        while (command := self.daemon_reads()) == PING:
+            self.daemon_says(PONG + b'done\n')
+        return command
+
+    def daemon_is_given_nothing(self, wait: float) -> bool:
+        assert self.process.stdout is not None
+        ready, _, _ = select.select([self.process.stdout], [], [], wait)
+        return not ready and not self._heard
 
     def daemon_says(self, data: bytes) -> None:
         """What the daemon writes, returning once the helper, or the pipe, has taken it all."""
