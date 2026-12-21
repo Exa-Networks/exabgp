@@ -445,10 +445,14 @@ class Neighbor:
         peer = self.session.peer_address
         local = self.session.local_address
         candidates: list[IP] = [route.nexthop]
-        if Attribute.CODE.NEXT_HOP in route.attributes:
-            attribute = cast(NextHop, route.attributes[Attribute.CODE.NEXT_HOP])
-            if not attribute.SELF:
-                candidates.append(IP.create_ip(attribute.pack_ip()))
+        attribute = route.attributes.parsed(NextHop)
+        if attribute is None:
+            # none, or one written as octets, which is sent as written and may be no address:
+            # it does not give MP_REACH_NLRI the next-hop which a route needs there
+            if Attribute.CODE.NEXT_HOP in route.attributes and route.nexthop is IP.NoNextHop:
+                return f'{route.nlri} has its next-hop as attribute 0x03 only, it needs a next-hop'
+        elif not attribute.SELF:
+            candidates.append(IP.create_ip(attribute.pack_ip()))
         for nexthop in candidates:
             if nexthop.SELF or not nexthop.resolved:
                 continue

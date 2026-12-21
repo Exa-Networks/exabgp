@@ -533,8 +533,12 @@ class AttributeCollection(MutableMapping[int, Attribute]):
         # It is a packing choice rather than a change to the collection: these attributes
         # are the RIB's, their index keys the attribute cache, and an IPv4 unicast route
         # sharing the set still needs its NEXT_HOP.
+        #
+        # One the operator wrote as octets is sent as written, in those messages as well.
         skip: dict[int, Callable[[Attribute], bool]] = {
-            Attribute.CODE.NEXT_HOP: lambda nh: without_next_hop or cast(NextHop, nh).ipv4() is not True,
+            Attribute.CODE.NEXT_HOP: lambda nh: (
+                not nh.GENERIC and (without_next_hop or cast(NextHop, nh).ipv4() is not True)
+            ),
             Attribute.CODE.LOCAL_PREF: lambda _: external,
         }
 
