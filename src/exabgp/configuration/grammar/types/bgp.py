@@ -194,6 +194,20 @@ GENERATED_ATTRIBUTES: dict[int, str] = {
     Attribute.CODE.AS4_PATH: 'AS4_PATH, made from as-path for a peer without four-octet AS',
     Attribute.CODE.AS4_AGGREGATOR: 'AS4_AGGREGATOR, made from aggregator for a peer without four-octet AS',
 }
+ATTRIBUTE_CODE_MAX = 0xFF  # RFC 4271 4.3: the attribute type code is one octet
+# codes no octet holds, which exabgp keeps for itself: an attribute given one is never packed, and
+# its route has always been sent without it, so they stay accepted
+INTERNAL_ATTRIBUTES = frozenset(
+    (
+        Attribute.CODE.INTERNAL_OTC_NONE,
+        Attribute.CODE.INTERNAL_NAME,
+        Attribute.CODE.INTERNAL_WITHDRAW,
+        Attribute.CODE.INTERNAL_WATCHDOG,
+        Attribute.CODE.INTERNAL_SPLIT,
+        Attribute.CODE.INTERNAL_DISCARD,
+        Attribute.CODE.INTERNAL_TREAT_AS_WITHDRAW,
+    )
+)
 
 
 class HexAttribute(Type[GenericAttribute]):
@@ -211,6 +225,8 @@ class HexAttribute(Type[GenericAttribute]):
             raise ConfigError(
                 where, f'attribute 0x{code:02x} is {GENERATED_ATTRIBUTES[code]}: it is made by exabgp, not given'
             )
+        if code > ATTRIBUTE_CODE_MAX and code not in INTERNAL_ATTRIBUTES:
+            raise ConfigError(where, f"'0x{code:x}' is not a valid attribute code, it is one octet, 0x00 to 0xff")
         flag = self._hex(words, 'attribute flag')
         where = words.where()
         data = words.word().lower()
