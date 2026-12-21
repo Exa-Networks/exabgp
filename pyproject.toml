@@ -49,7 +49,7 @@ Changelog = 'https://github.com/Exa-Networks/exabgp/blob/main/doc/CHANGELOG.rst'
 
 [project.scripts]
 exabgp = 'exabgp.application.main:main'
-exabgp-cli = 'exabgp.application.cli:main'
+exabgp-cli = 'exabgp.application.run:main'
 exabgp-healthcheck = 'exabgp.application.healthcheck:main'
 
 
