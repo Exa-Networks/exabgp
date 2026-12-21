@@ -199,14 +199,22 @@ def _judge_received(
     return replaced
 
 
-def _revalidate(neighbor: Neighbor, view: dict[FamilyTuple, list[Route]]) -> list[UpdateCollection]:
-    """RFC 8955 6: the unicast routes changed, so every flow is judged again."""
+def _revalidate(
+    neighbor: Neighbor, update: UpdateCollection, view: dict[FamilyTuple, list[Route]]
+) -> list[UpdateCollection]:
+    """RFC 8955 6: the unicast routes changed, so every flow is judged again.
+
+    Except the ones this UPDATE names, which the adj-rib-in still holds as they were before
+    it: the handler removes or replaces them when it applies the UPDATE, and the API is told
+    by the UPDATE. Held back here, an older version came back with a later unicast route.
+    """
     incoming = neighbor.rib.incoming
+    named = {Route(nlri, AttributeCollection()).index() for nlri in update.nlris}
     changes: list[UpdateCollection] = []
     for family, unicast_family in VALIDATED.items():
         unicast = view[unicast_family]
         for route in list(incoming.cached_routes([family])):
-            if feasible(route, unicast, neighbor.flow_validation):
+            if route.index() in named or feasible(route, unicast, neighbor.flow_validation):
                 continue
             incoming.update_cache_withdraw(route.nlri)
             prefix_limit.release(neighbor, route.nlri)
@@ -239,4 +247,4 @@ def validate_flows(neighbor: Neighbor, update: UpdateCollection) -> list[UpdateC
     unicast = set(VALIDATED.values())
     if not any(nlri.family().afi_safi() in unicast for nlri in update.nlris):
         return replaced
-    return replaced + _revalidate(neighbor, view)
+    return replaced + _revalidate(neighbor, update, view)
