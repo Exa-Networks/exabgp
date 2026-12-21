@@ -778,25 +778,45 @@ class Reactor:
             existing = self._peers.get(key)
             if existing is None or existing.stopping():
                 if existing is not None:
-                    existing._stop('replaced', None)
+                    cease = (
+                        None
+                        if existing._closes_gracefully() and not existing._teardown_by_operator
+                        else existing._teardown
+                    )
+                    existing._stop('replaced', cease)
                     existing.stop_async_task()
+                    if existing.neighbor.rib.outgoing is neighbor.rib.outgoing:
+                        existing._stage_neighbor(neighbor)
+                        previous = existing._take_reload_previous(neighbor)
+                        if previous:
+                            neighbor.rib.outgoing.replace_reload(previous, neighbor.routes)
+                    else:
+                        neighbor.previous = None
                 log.debug(lazymsg('peer.adding name={name}', name=neighbor.name()), 'reactor')
                 self._peers[key] = Peer(neighbor, self)
             else:
                 peer = existing
+                deferred_reestablish = peer._deferred_reestablish
                 self._reload_shutdown(peer, neighbor, recheck_reload=False)
                 # Keep a disabled peer's (6, 2) teardown intact; and when no session is
                 # active, swap the Neighbor directly via reconfigure() instead of leaving
                 # a stale Neighbor and a pending (6, 3) teardown for the next connection.
                 modified = peer.neighbor != neighbor
-                status = 'peer.modified' if modified else ('peer.restarting' if reestablish_all else 'peer.unchanged')
+                status = (
+                    'peer.modified'
+                    if modified
+                    else ('peer.restarting' if reestablish_all or deferred_reestablish else 'peer.unchanged')
+                )
                 if peer.has_session():
                     if peer.disabled():
                         log.debug(lazymsg('{s} key={key} action=defer', s=status, key=key), 'reactor')
                         peer.defer_neighbor(neighbor, reestablish=reestablish_all)
-                    elif reestablish_all or modified:
+                    elif reestablish_all or modified or deferred_reestablish:
                         log.debug(lazymsg('{s} key={key} action=reestablish', s=status, key=key), 'reactor')
                         peer.reestablish(neighbor)
+                    elif peer._teardown is not None:
+                        log.debug(lazymsg('{s} key={key} action=defer', s=status, key=key), 'reactor')
+                        peer.defer_neighbor(neighbor)
                     else:
                         # finding what route changed and sending the delta is not obvious
                         log.debug(lazymsg('{s} key={key} action=reconfigure', s=status, key=key), 'reactor')

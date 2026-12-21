@@ -343,13 +343,16 @@ class Peer:
         # clears pending queues, so deleted routes leave the cached RIB without queueing
         # withdraws for the next session or leaking across a subsequent idle reload.
         if self._neighbor:
+            self.neighbor.messages.clear()
+            self.neighbor.refresh.clear()
             self.neighbor = self._neighbor
             self._neighbor = None
             previous = self._take_reload_previous(self.neighbor)
             if previous or self.neighbor.routes:
                 self.neighbor.rib.outgoing.replace_reload(previous, self.neighbor.routes)
-
-        self.neighbor.reset_rib()
+            self.neighbor.rib.reset()
+        else:
+            self.neighbor.reset_rib()
 
     def _peer_graceful_restart(self) -> Graceful | None:
         """The Graceful Restart capability the peer sent on the established session, if it did."""
@@ -498,6 +501,7 @@ class Peer:
         self._teardown_by_operator = False
         self._restart = False
         self._restarted = False
+        self._neighbor = None
         self._deferred_reestablish = False
         self._staged_previous_routes.clear()
         self._delay.reset()
@@ -605,6 +609,14 @@ class Peer:
         self._stage_neighbor(restart_neighbor)
         self._delay.reset()
 
+    def _rebind_proto(self) -> None:
+        """Point an active Protocol and its Negotiated state at the current Neighbor."""
+        if self.proto is None:
+            return
+        self.proto.neighbor = self.neighbor
+        self.proto.negotiated.neighbor = self.neighbor
+        self.proto.negotiated.role_otc = self.neighbor.session.role_otc
+
     def reconfigure(
         self,
         restart_neighbor: Neighbor | None = None,
@@ -625,6 +637,7 @@ class Peer:
         # during RELOAD (SIGUSR1), not just during connection reset
         if restart_neighbor:
             self.neighbor = restart_neighbor
+            self._rebind_proto()
 
             # If peer is not ESTABLISHED, update RIB directly since the main loop
             # isn't running to process the _neighbor variable later.
@@ -667,6 +680,14 @@ class Peer:
         The peer stays in the reactor, so its RIB, and what the API announces to it while it
         is down, is sent once it is enabled again (issue #1013).
         """
+        if (
+            self.has_session()
+            and self._teardown is not None
+            and not self._teardown_by_operator
+            and self._restart
+            and (self._neighbor is None or self.neighbor == self._neighbor)
+        ):
+            self._deferred_reestablish = True
         self._disable = notify
         self.teardown(notify)
         self._drop_contender()
@@ -690,17 +711,14 @@ class Peer:
             else:
                 self._teardown = None
                 self._teardown_by_operator = False
-                if (
-                    recheck_reload
-                    and self.has_session()
-                    and self._neighbor is not None
-                    and self.fsm != FSM.ESTABLISHED
-                ):
+                if recheck_reload and self.has_session() and self._neighbor is not None:
                     pending = self._neighbor
                     self.neighbor = pending
-                    previous = self._take_reload_previous(pending)
-                    self.neighbor.rib.outgoing.replace_reload(previous, pending.routes)
-                    self._neighbor = None
+                    self._rebind_proto()
+                    if self.fsm != FSM.ESTABLISHED:
+                        previous = self._take_reload_previous(pending)
+                        self.neighbor.rib.outgoing.replace_reload(previous, pending.routes)
+                        self._neighbor = None
         self._deferred_reestablish = False
         self._disable = None
         self._delay.reset()
@@ -1162,7 +1180,8 @@ class Peer:
             # peered. A session we re-establish from here is a reconnection and not a
             # restart of this speaker, so the next OPEN must not claim the Restart State
             # bit. Only reestablish(), where an operator asked for one, sets it again.
-            self._restarted = False
+            if self._teardown is None:
+                self._restarted = False
 
         # let the caller know that we were sucesfull (async version doesn't need return value)
 
@@ -1375,6 +1394,7 @@ class Peer:
         if self._neighbor:
             pending = self._neighbor
             self.neighbor = pending
+            self._rebind_proto()
             previous = self._take_reload_previous(pending)
             self.neighbor.rib.outgoing.replace_reload(previous, pending.routes)
             self._neighbor = None
@@ -1671,7 +1691,7 @@ class Peer:
                 await self._run_session()
                 # A stopped or ephemeral peer ends this task; cancelled pre-connect or superseded
                 # attempts loop around to park (when disabled/passive) or retry.
-                if not self._will_restart() or self.neighbor.ephemeral:
+                if not self._will_restart() or (self.neighbor.ephemeral and self.proto is None):
                     break
                 if self.disabled() or self.neighbor.session.passive:
                     continue

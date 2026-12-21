@@ -345,13 +345,18 @@ class OutgoingRIB(Cache):
 
         for route in new:
             if indexed.pop(route.index(), None) is None:
-                self.add_to_rib(route, True, owner='')
+                if not self._watchdog_withdrawn(route.index()):
+                    self.add_to_rib_watchdog(route, owner='', force=True)
                 continue
 
         for index in list(indexed):
+            for routes in self._watchdog.values():
+                routes.get('+', {}).pop(index, None)
+                routes.get('-', {}).pop(index, None)
+            self._watchdog_owner.pop(index, None)
             self.del_from_rib(indexed.pop(index))
 
-    def add_to_rib_watchdog(self, route: Route, owner: str = '') -> bool:
+    def add_to_rib_watchdog(self, route: Route, owner: str = '', *, force: bool = False) -> bool:
         """Add a route, unless it names a watchdog and asks to start withdrawn: hold it then."""
         if not self.enabled:
             return False
@@ -367,7 +372,7 @@ class OutgoingRIB(Cache):
                 self._watchdog.setdefault(name, {}).setdefault('-', {})[route.index()] = route
                 return True
             self._watchdog.setdefault(name, {}).setdefault('+', {})[route.index()] = route
-        self.add_to_rib(route, owner=owner)
+        self.add_to_rib(route, force, owner=owner)
         return True
 
     def announce_watchdog(self, watchdog: str) -> None:
