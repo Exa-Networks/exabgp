@@ -786,10 +786,13 @@ class Reactor:
                     existing._stop('replaced', cease)
                     existing.stop_async_task()
                     if existing.neighbor.rib.outgoing is neighbor.rib.outgoing:
+                        if existing.neighbor.rib.incoming.restarting_families():
+                            existing._restart_time_expired()
                         existing._stage_neighbor(neighbor)
                         previous = existing._take_reload_previous(neighbor)
                         if previous:
                             neighbor.rib.outgoing.replace_reload(previous, neighbor.routes)
+                        neighbor.rib.reset()
                     else:
                         neighbor.previous = None
                 log.debug(lazymsg('peer.adding name={name}', name=neighbor.name()), 'reactor')
@@ -813,7 +816,7 @@ class Reactor:
                         peer.defer_neighbor(neighbor, reestablish=reestablish_all)
                     elif reestablish_all or modified or deferred_reestablish:
                         log.debug(lazymsg('{s} key={key} action=reestablish', s=status, key=key), 'reactor')
-                        peer.reestablish(neighbor)
+                        peer.reestablish(neighbor, forced=reestablish_all or deferred_reestablish)
                     elif peer._teardown is not None:
                         log.debug(lazymsg('{s} key={key} action=defer', s=status, key=key), 'reactor')
                         peer.defer_neighbor(neighbor)

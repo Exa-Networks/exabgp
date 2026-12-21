@@ -425,13 +425,13 @@ class AttributeCollection(MutableMapping[int, Attribute]):
         self.pop(attrid)
 
     def watchdog(self) -> Watchdog:
-        value = self.pop(Attribute.CODE.INTERNAL_WATCHDOG, None)
+        value = self.get(Attribute.CODE.INTERNAL_WATCHDOG, None)
         if value is None:
             return NoWatchdog
         return Watchdog(str(value))
 
     def withdraw(self) -> bool:
-        return self.pop(Attribute.CODE.INTERNAL_WITHDRAW, None) is not None
+        return Attribute.CODE.INTERNAL_WITHDRAW in self
 
     def otc_allowed(self, negotiated: Negotiated, family: FamilyTuple) -> bool:
         otc = self.get(Attribute.CODE.OTC)

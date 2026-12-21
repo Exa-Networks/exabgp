@@ -216,6 +216,8 @@ class Peer:
         self._staged_previous_routes: list[Route] = []
         # True when restart() ran while an active session was disabled
         self._deferred_reestablish: bool = False
+        # True when an active reestablish() was explicitly forced (e.g. restart())
+        self._forced_reestablish: bool = False
 
         self.proto: Protocol | None = None
         self.fsm: FSM = FSM(self, FSM.IDLE)
@@ -338,14 +340,16 @@ class Peer:
         self._teardown = None
         self._teardown_by_operator = False
         self._deferred_reestablish = False
+        self._forced_reestablish = False
 
         # Swap to any reloaded neighbor and apply its static-route delta before reset_rib()
         # clears pending queues, so deleted routes leave the cached RIB without queueing
         # withdraws for the next session or leaking across a subsequent idle reload.
         if self._neighbor:
-            self.neighbor.messages.clear()
-            self.neighbor.refresh.clear()
-            self.neighbor = self._neighbor
+            if self.neighbor is not self._neighbor:
+                self.neighbor.messages.clear()
+                self.neighbor.refresh.clear()
+                self.neighbor = self._neighbor
             self._neighbor = None
             previous = self._take_reload_previous(self.neighbor)
             if previous or self.neighbor.routes:
@@ -503,6 +507,7 @@ class Peer:
         self._restarted = False
         self._neighbor = None
         self._deferred_reestablish = False
+        self._forced_reestablish = False
         self._staged_previous_routes.clear()
         self._delay.reset()
         self.fsm.change(FSM.IDLE)
@@ -598,13 +603,15 @@ class Peer:
         if reestablish:
             self._deferred_reestablish = True
 
-    def reestablish(self, restart_neighbor: Neighbor | None = None) -> None:
+    def reestablish(self, restart_neighbor: Neighbor | None = None, *, forced: bool = False) -> None:
         # we want to tear down the session and re-establish it
         self._drop_contender()
         self._teardown = Notify(6, 3)
         self._teardown_by_operator = False
         self._restart = True
         self._restarted = True
+        if forced or self._deferred_reestablish or (restart_neighbor is None and self._neighbor is None):
+            self._forced_reestablish = True
         self._deferred_reestablish = False
         self._stage_neighbor(restart_neighbor)
         self._delay.reset()
@@ -631,6 +638,7 @@ class Peer:
             if not self.disabled() and self._restart:
                 self._teardown = None
                 self._teardown_by_operator = False
+                self._forced_reestablish = False
         # we want to update the route which were in the configuration file
         self._stage_neighbor(restart_neighbor)
         # Update self.neighbor immediately so API processes see the new configuration
@@ -685,9 +693,10 @@ class Peer:
             and self._teardown is not None
             and not self._teardown_by_operator
             and self._restart
-            and (self._neighbor is None or self.neighbor == self._neighbor)
+            and (self._forced_reestablish or self._neighbor is None or self.neighbor == self._neighbor)
         ):
             self._deferred_reestablish = True
+        self._forced_reestablish = False
         self._disable = notify
         self.teardown(notify)
         self._drop_contender()
@@ -708,9 +717,13 @@ class Peer:
                 self._teardown = Notify(6, 3)
                 self._teardown_by_operator = False
                 self._restarted = True
+                self._forced_reestablish = self._deferred_reestablish
             else:
                 self._teardown = None
                 self._teardown_by_operator = False
+                self._forced_reestablish = False
+                if self.fsm == FSM.ESTABLISHED:
+                    self._restarted = False
                 if recheck_reload and self.has_session() and self._neighbor is not None:
                     pending = self._neighbor
                     self.neighbor = pending
@@ -735,6 +748,7 @@ class Peer:
         self._teardown = None
         self._teardown_by_operator = False
         self._deferred_reestablish = False
+        self._forced_reestablish = False
         if self._neighbor:
             self.neighbor = self._neighbor
             self._neighbor = None
@@ -1180,7 +1194,7 @@ class Peer:
             # peered. A session we re-establish from here is a reconnection and not a
             # restart of this speaker, so the next OPEN must not claim the Restart State
             # bit. Only reestablish(), where an operator asked for one, sets it again.
-            if self._teardown is None:
+            if self._teardown is None or self._teardown_by_operator:
                 self._restarted = False
 
         # let the caller know that we were sucesfull (async version doesn't need return value)
@@ -1538,6 +1552,7 @@ class Peer:
 
                 # Process inbound messages using handlers
                 if message is not None:
+                    ctx.neighbor = self.neighbor
                     await self._handle_inbound(ctx, message, update_handler, route_refresh_handler)
 
                 # Send outbound messages using async helpers

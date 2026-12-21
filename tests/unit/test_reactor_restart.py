@@ -1222,6 +1222,10 @@ class TestReactorRestart(unittest.TestCase):
             proto.connection = conn
             old_peer.proto = proto
             old_peer.fsm.change(FSM.ESTABLISHED)
+            outgoing = old_peer.neighbor.rib.outgoing
+            outgoing._refresh_families.add((AFI.ipv4, SAFI.unicast))
+            outgoing._policy_advertised[(AFI.ipv4, SAFI.unicast)] = {b'stale'}
+            old_peer.neighbor.rib.incoming._restart_stale[(AFI.ipv4, SAFI.unicast)] = {b'stale-gr'}
             old_peer.teardown(Notify(6, 3), restart=False)
             self.assertTrue(old_peer.stopping())
 
@@ -1239,6 +1243,10 @@ class TestReactorRestart(unittest.TestCase):
             self.assertEqual((data[19], data[20]), (6, 3))
 
             self.assertEqual(_cached_prefixes(new_peer), set())
+            self.assertEqual(new_peer.neighbor.rib.outgoing._pending_withdraws, {})
+            self.assertEqual(new_peer.neighbor.rib.outgoing._refresh_families, set())
+            self.assertEqual(new_peer.neighbor.rib.outgoing._policy_advertised, {})
+            self.assertEqual(new_peer.neighbor.rib.incoming.restarting_families(), set())
             # A second reload must not resurrect the removed route.
             self.assertTrue(reactor.reload(), str(reactor.configuration.error))
             self.assertEqual(_cached_prefixes(reactor._peers[key]), set())
@@ -1467,10 +1475,250 @@ class TestReactorRestart(unittest.TestCase):
                     await peer._establish()
                 self.assertEqual(peer.fsm, FSM.ESTABLISHED)
                 self.assertTrue(peer._restarted)
+
+                # Operator disable()/teardown() during initial handshake must clear _restarted.
+                for op_teardown in (
+                    lambda p: p.disable(Notify(6, 2, 'maintenance')),
+                    lambda p: p.teardown(Notify(6, 4)),
+                ):
+                    p2 = Peer(peer.neighbor, reactor)
+                    proto2 = Protocol(p2)
+                    proto2.connection = Outgoing(AFI.ipv4, '127.0.0.2', '127.0.0.1')
+                    p2.proto = proto2
+                    p2._restarted = True
+                    op_teardown(p2)
+                    with (
+                        patch.object(p2, '_send_open', return_value=fake_open),
+                        patch.object(p2, '_read_open', return_value=fake_open),
+                        patch.object(proto2.negotiated, 'sent', return_value=None),
+                        patch.object(proto2.negotiated, 'received', return_value=None),
+                        patch.object(proto2, 'validate_open', return_value=None),
+                        patch.object(p2, '_send_ka', side_effect=noop),
+                        patch.object(p2, '_read_ka', side_effect=noop),
+                    ):
+                        await p2._establish()
+                    self.assertEqual(p2.fsm, FSM.ESTABLISHED)
+                    self.assertFalse(p2._restarted)
             finally:
                 getenv().bgp.passive = old_passive
 
         asyncio.run(scenario())
+
+    def test_prepare_next_session_preserves_queues_when_neighbor_already_swapped(self) -> None:
+        """_prepare_next_session keeps reloaded queues when reconfigure()/enable() already swapped self.neighbor."""
+        cfg = _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.1.0/24')
+        reactor, config_path, _ = self._build_reactor(cfg)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+
+        # (a) reconfigure() path on ESTABLISHED peer
+        config_path.write_text(cfg, encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        new_n1 = reactor.configuration.neighbors[key]
+        self.assertIs(peer.neighbor, new_n1)
+        self.assertIs(peer._neighbor, new_n1)
+        msg1 = Mock(name='msg1')
+        ref1 = Mock(name='ref1')
+        new_n1.messages.append(msg1)
+        new_n1.refresh.append(ref1)
+
+        peer._close('disconnect-1')
+        peer._prepare_next_session()
+        self.assertEqual(list(peer.neighbor.messages), [msg1])
+        self.assertEqual(list(peer.neighbor.refresh), [ref1])
+
+        # (b) enable() path on ESTABLISHED peer
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+        peer.disable(Notify(6, 2, 'maintenance'))
+        config_path.write_text(cfg, encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        new_n2 = reactor.configuration.neighbors[key]
+        peer.enable()
+        self.assertIs(peer.neighbor, new_n2)
+        self.assertIs(peer._neighbor, new_n2)
+        msg2 = Mock(name='msg2')
+        ref2 = Mock(name='ref2')
+        new_n2.messages.append(msg2)
+        new_n2.refresh.append(ref2)
+
+        peer._close('disconnect-2')
+        peer._prepare_next_session()
+        self.assertEqual(list(peer.neighbor.messages), [msg2])
+        self.assertEqual(list(peer.neighbor.refresh), [ref2])
+
+    def test_replace_reload_watchdog_transitions(self) -> None:
+        """replace_reload handles watchdog add/remove/transition without phantom withdraws or stale entries."""
+        base = _neighbor_block('127.0.0.2', hold_time=180)
+        announced_cfg = _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.9.0/24')
+        wd_cfg = (
+            'neighbor 127.0.0.2 {\n'
+            '    router-id 127.0.0.1;\n'
+            '    local-address 127.0.0.1;\n'
+            '    local-as 65001;\n'
+            '    peer-as 65002;\n'
+            '    hold-time 180;\n'
+            '    passive true;\n'
+            '    family { ipv4 unicast; }\n'
+            '    static { route 10.0.9.0/24 next-hop 127.0.0.1 watchdog wd1 withdraw; }\n'
+            '}\n'
+        )
+        # 1. Removing a never-announced watchdog-withdrawn route queues no withdraw and clears _watchdog.
+        reactor, config_path, _ = self._build_reactor(wd_cfg)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+        self.assertEqual(_cached_prefixes(peer), set())
+        config_path.write_text(base, encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        peer._apply_reload()
+        self.assertEqual(peer.neighbor.rib.outgoing._pending_withdraws, {})
+        self.assertEqual(peer.neighbor.rib.outgoing._watchdog.get('wd1', {}).get('-', {}), {})
+
+        # 2. Removing watchdog wd1 withdraw from an existing route clears '-' and announces it.
+        reactor2, config_path2, _ = self._build_reactor(wd_cfg)
+        (key2,) = reactor2.configuration.neighbors.keys()
+        peer2 = reactor2._peers[key2]
+        peer2.proto = Protocol(peer2)
+        peer2.fsm.change(FSM.ESTABLISHED)
+        config_path2.write_text(announced_cfg, encoding='utf-8')
+        self.assertTrue(reactor2.reload(), str(reactor2.configuration.error))
+        peer2._apply_reload()
+        self.assertEqual(_cached_prefixes(peer2), {'10.0.9.0/24'})
+        self.assertEqual(peer2.neighbor.rib.outgoing._watchdog.get('wd1', {}).get('-', {}), {})
+
+        # 3. Adding watchdog wd1 withdraw to an announced route withdraws it and records it in '-'.
+        reactor3, config_path3, _ = self._build_reactor(announced_cfg)
+        (key3,) = reactor3.configuration.neighbors.keys()
+        peer3 = reactor3._peers[key3]
+        peer3.proto = Protocol(peer3)
+        peer3.fsm.change(FSM.ESTABLISHED)
+        self.assertEqual(_cached_prefixes(peer3), {'10.0.9.0/24'})
+        config_path3.write_text(wd_cfg, encoding='utf-8')
+        self.assertTrue(reactor3.reload(), str(reactor3.configuration.error))
+        peer3._apply_reload()
+        self.assertEqual(_cached_prefixes(peer3), set())
+        self.assertEqual(len(peer3.neighbor.rib.outgoing._watchdog['wd1'].get('-', {})), 1)
+
+        # 4. Adding a non-watchdog static route for a prefix held withdrawn under an API watchdog announces it.
+        reactor4, _, _ = self._build_reactor(base)
+        (key4,) = reactor4.configuration.neighbors.keys()
+        peer4 = reactor4._peers[key4]
+        outgoing4 = peer4.neighbor.rib.outgoing
+        (api_route,) = reactor4.configuration.parse_route_text(
+            'route 10.0.9.0/24 next-hop 127.0.0.1 watchdog wd1 withdraw'
+        )
+        outgoing4.add_to_rib_watchdog(api_route, owner='helper')
+        (cfg_route,) = reactor4.configuration.parse_route_text('route 10.0.9.0/24 next-hop 127.0.0.1')
+        outgoing4.replace_reload([], [cfg_route])
+        self.assertEqual(_cached_prefixes(peer4), {'10.0.9.0/24'})
+        self.assertEqual(outgoing4._watchdog.get('wd1', {}).get('-', {}), {})
+        self.assertEqual(outgoing4._watchdog_owner, {})
+
+    def test_forced_restart_survives_modified_disable_and_revert(self) -> None:
+        """restart() survives disable + config revert before enable; non-forced reload cancels and clears _restarted."""
+        base = _neighbor_block('127.0.0.2', hold_time=180)
+        modified = _neighbor_block('127.0.0.2', hold_time=90)
+
+        # (a) forced restart() with modified config -> disable -> revert reload -> enable
+        reactor, config_path, _ = self._build_reactor(base)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+        peer._restarted = False
+
+        config_path.write_text(modified, encoding='utf-8')
+        reactor.restart()
+        peer.disable(Notify(6, 2, 'maintenance'))
+        config_path.write_text(base, encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        peer.enable()
+
+        self.assertIsNotNone(peer._teardown)
+        assert peer._teardown is not None
+        self.assertEqual((peer._teardown.code, peer._teardown.subcode), (6, 3))
+        self.assertFalse(peer._teardown_by_operator)
+        self.assertTrue(peer._restarted)
+
+        # (b) non-forced modified reload -> disable -> revert reload -> enable
+        reactor2, config_path2, _ = self._build_reactor(base)
+        (key2,) = reactor2.configuration.neighbors.keys()
+        peer2 = reactor2._peers[key2]
+        peer2.proto = Protocol(peer2)
+        peer2.fsm.change(FSM.ESTABLISHED)
+        peer2._restarted = False
+
+        config_path2.write_text(modified, encoding='utf-8')
+        self.assertTrue(reactor2.reload(), str(reactor2.configuration.error))
+        self.assertTrue(peer2._restarted)
+        peer2.disable(Notify(6, 2, 'maintenance'))
+        config_path2.write_text(base, encoding='utf-8')
+        self.assertTrue(reactor2.reload(), str(reactor2.configuration.error))
+        peer2.enable()
+
+        self.assertIsNone(peer2._teardown)
+        self.assertFalse(peer2._restarted)
+
+    def test_main_loop_refreshes_ctx_neighbor_after_live_reload_during_read(self) -> None:
+        """_main_loop refreshes ctx.neighbor after _read_message_or_none() when reconfigure() runs mid-read."""
+        cfg = _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.1.0/24')
+        reactor, config_path, _ = self._build_reactor(cfg)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+        peer.recv_timer = Mock()
+        ctx = peer._session_context(routes_per_iteration=25)
+        old_neighbor = peer.neighbor
+        self.assertIs(ctx.neighbor, old_neighbor)
+
+        config_path.write_text(cfg, encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        new_neighbor = reactor.configuration.neighbors[key]
+        self.assertIsNot(new_neighbor, old_neighbor)
+        # Undo the reload on peer so we can trigger reconfigure() inside _read_message_or_none().
+        peer.neighbor = old_neighbor
+        peer._neighbor = None
+        ctx.neighbor = old_neighbor
+
+        seen_ctx_neighbor: list[Any] = []
+        fake_message = Mock(name='inbound_msg')
+
+        async def fake_read() -> Any:
+            peer.reconfigure(new_neighbor)
+            return fake_message
+
+        async def fake_handle(
+            call_ctx: Any, message: Any, update_handler: Any, route_refresh_handler: Any
+        ) -> None:
+            seen_ctx_neighbor.append(call_ctx.neighbor)
+            peer._teardown = Notify(6, 4)
+
+        send_ka = Mock()
+        send_ka.send_if_needed = Mock(side_effect=lambda: asyncio.sleep(0))
+
+        async def noop_async(*args: Any, **kwargs: Any) -> Any:
+            if args and len(args) == 3:
+                return (None, False)
+            return False
+
+        async def scenario() -> None:
+            with (
+                patch.object(peer, '_read_message_or_none', side_effect=fake_read),
+                patch.object(peer, '_handle_inbound', side_effect=fake_handle),
+                patch.object(peer, '_send_operational_messages', side_effect=noop_async),
+                patch.object(peer, '_send_refresh_messages', side_effect=noop_async),
+                patch.object(peer, '_send_route_updates', side_effect=noop_async),
+                patch.object(peer, '_send_eor_messages', side_effect=noop_async),
+            ):
+                await peer._main_loop(ctx, send_ka, 25, False)
+
+        asyncio.run(scenario())
+        self.assertEqual(seen_ctx_neighbor, [new_neighbor])
 
     def test_stop_clears_staged_neighbor_and_unchanged_reload_defers_during_teardown(self) -> None:
         """Peer.stop() clears _neighbor, and unchanged reload during active teardown defers instead of overwriting."""

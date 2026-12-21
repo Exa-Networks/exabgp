@@ -334,6 +334,16 @@ class OutgoingRIB(Cache):
         for index in list(indexed):
             self.del_from_rib(indexed.pop(index))
 
+    def _clear_watchdog(self, index: bytes) -> bool:
+        """Remove `index` from every watchdog table; return True if it was held withdrawn."""
+        was_withdrawn = False
+        for routes in self._watchdog.values():
+            routes.get('+', {}).pop(index, None)
+            if routes.get('-', {}).pop(index, None) is not None:
+                was_withdrawn = True
+        self._watchdog_owner.pop(index, None)
+        return was_withdrawn
+
     def replace_reload(self, previous: list[Route], new: list[Route]) -> None:
         if not self.enabled:
             return
@@ -344,34 +354,58 @@ class OutgoingRIB(Cache):
             indexed[route.index()] = route
 
         for route in new:
-            if indexed.pop(route.index(), None) is None:
-                if not self._watchdog_withdrawn(route.index()):
+            index = route.index()
+            prev = indexed.pop(index, None)
+            if prev is None:
+                watchdog = route.attributes.watchdog()
+                if watchdog and index in self._watchdog.get(watchdog.name, {}).get('-', {}):
+                    self._watchdog[watchdog.name]['-'][index] = route
+                    continue
+                self.add_to_rib_watchdog(route, owner='', force=True)
+            else:
+                old_wd = prev.attributes.watchdog()
+                new_wd = route.attributes.watchdog()
+                if (old_wd.name if old_wd else None) != (new_wd.name if new_wd else None) or bool(
+                    prev.attributes.withdraw()
+                ) != bool(route.attributes.withdraw()):
                     self.add_to_rib_watchdog(route, owner='', force=True)
-                continue
 
         for index in list(indexed):
-            for routes in self._watchdog.values():
-                routes.get('+', {}).pop(index, None)
-                routes.get('-', {}).pop(index, None)
-            self._watchdog_owner.pop(index, None)
-            self.del_from_rib(indexed.pop(index))
+            route = indexed.pop(index)
+            family = route.nlri.family().afi_safi()
+            was_announced = index in self._seen.get(family, {}) or index in self._new_nlri
+            was_withdrawn = self._clear_watchdog(index)
+            if was_announced or not was_withdrawn:
+                self.del_from_rib(route)
 
     def add_to_rib_watchdog(self, route: Route, owner: str = '', *, force: bool = False) -> bool:
         """Add a route, unless it names a watchdog and asks to start withdrawn: hold it then."""
         if not self.enabled:
             return False
+        index = route.index()
         watchdog = route.attributes.watchdog()
         withdraw = route.attributes.withdraw()
         if watchdog:
             name = watchdog.name
+            for other_name, routes in self._watchdog.items():
+                if other_name != name:
+                    routes.get('+', {}).pop(index, None)
+                    routes.get('-', {}).pop(index, None)
             if owner:
-                self._watchdog_owner[route.index()] = owner
+                self._watchdog_owner[index] = owner
             else:
-                self._watchdog_owner.pop(route.index(), None)
+                self._watchdog_owner.pop(index, None)
             if withdraw:
-                self._watchdog.setdefault(name, {}).setdefault('-', {})[route.index()] = route
+                self._watchdog.setdefault(name, {}).get('+', {}).pop(index, None)
+                self._watchdog[name].setdefault('-', {})[index] = route
+                family = route.nlri.family().afi_safi()
+                if index in self._seen.get(family, {}) or index in self._new_nlri:
+                    self.del_from_rib(route)
                 return True
-            self._watchdog.setdefault(name, {}).setdefault('+', {})[route.index()] = route
+            self._watchdog.setdefault(name, {}).get('-', {}).pop(index, None)
+            self._watchdog[name].setdefault('+', {})[index] = route
+        else:
+            self._clear_watchdog(index)
         self.add_to_rib(route, force, owner=owner)
         return True
 
