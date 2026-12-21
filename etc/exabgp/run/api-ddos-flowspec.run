@@ -39,6 +39,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -86,11 +87,18 @@ session_up = threading.Event()
 # Input validation
 # ---------------------------------------------------------------------------
 
+# all a prefix is written with: the scope of an IPv6 address (fe80::1%eth0) is any text at
+# all to ipaddress, a newline included, and what follows a newline is another command
+PREFIX = re.compile(r"[0-9A-Fa-f:./]+")
+
+
 def validate_cidr(value: str, field_name: str) -> str | None:
-    """Validate that *value* is a valid IPv4 or IPv6 CIDR prefix.
+    """Validate that *value* is a valid IPv4 or IPv6 CIDR prefix, without a scope.
 
     Returns an error message string on failure, or None on success.
     """
+    if not isinstance(value, str) or not PREFIX.fullmatch(value):
+        return f"{field_name} is not a valid CIDR prefix: {value!r}"
     try:
         ipaddress.ip_network(value, strict=False)
     except (ValueError, TypeError):
