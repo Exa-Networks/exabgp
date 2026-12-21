@@ -414,8 +414,21 @@ class Negotiated:
         received = self.received_open.capabilities
         return received.announced(Capability.CODE.FOUR_BYTES_ASN) and received.four_octet_asn() == 0
 
+    def _advertisable(self) -> Capabilities:
+        """What our OPEN advertised, or would have had the peer not refused capabilities.
+
+        The OPEN retried without them (RFC 5492 3) has none, and what we require of the peer
+        is still required. Any other OPEN of ours has the Multiprotocol capability at least.
+        """
+        assert self.sent_open is not None
+        if self.sent_open.capabilities or not self.neighbor.capability.required:
+            return self.sent_open.capabilities
+        from exabgp.bgp.message.open.capability.capabilities import Capabilities
+
+        return Capabilities().new(self.neighbor, False, local_as=self.local_as)
+
     def unsupported_capability(self) -> Notify | None:
-        """The (2, 7) refusing a peer which left out a capability we require, if it did.
+        """The NOTIFICATION (2, 7) refusing a peer which left out a capability we require, if it did.
 
         RFC 5492 3: the message "MUST contain the capability or capabilities that cause the
         speaker to send the message", and 5: each "encoded in the same way as it would be
@@ -423,8 +436,12 @@ class Negotiated:
         """
         assert self.sent_open is not None
         assert self.received_open is not None
-        sent = self.sent_open.capabilities
         received = self.received_open.capabilities
+        try:
+            sent = self._advertisable()
+        except ValueError as exc:
+            # as Protocol.new_open answers an AS our capabilities can not carry
+            return Notify(6, 0, str(exc))
         # configuration turns require into enabled, so what we require we also advertised,
         # but for an Extended Next Hop Encoding with no triple to offer, which is left out
         # of our OPEN. There is no TLV of ours to put in the Data field, and no family the

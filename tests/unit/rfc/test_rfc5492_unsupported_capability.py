@@ -369,3 +369,83 @@ async def test_after_another_open_error_the_next_open_still_has_its_capabilities
     assert sent[OPTIONAL_PARAMETERS_LENGTH_OFFSET - Message.HEADER_LEN] != 0, (
         'the capabilities were dropped over another error'
     )
+
+
+# =========================================================== both at once
+#
+# The OPEN retried without capabilities says nothing of what we require, so what the peer
+# left out is told from what we would have advertised.
+
+NEXTHOP = Capability.CODE.NEXTHOP
+
+
+def retried(neighbor: Neighbor, received: list[Capability]) -> Negotiated:
+    """The session of our OPEN without capabilities with a peer advertising `received`."""
+    negotiated = Negotiated(neighbor, Direction.OUT)
+    negotiated.sent(negotiation.open_message(asn=65001, router_id='192.0.2.2'))
+    negotiated.received(negotiation.open_message(received, asn=65002, router_id='192.0.2.1'))
+    return negotiated
+
+
+def test_a_retry_without_capabilities_still_refuses_a_peer_missing_a_required_one() -> None:
+    neighbor = parsed_neighbor('asn4 require; route-refresh enable; extended-message require;')
+
+    notify = retried(neighbor, []).unsupported_capability()
+
+    assert notify is not None, 'the session goes on without the capabilities the operator requires'
+    assert (notify.code, notify.subcode) == (OPEN_MESSAGE_ERROR, UNSUPPORTED_CAPABILITY)
+    assert notify.data == ASN4_TLV + EXTENDED_MESSAGE_TLV
+
+
+def test_a_retry_without_capabilities_accepts_a_peer_advertising_the_required_one() -> None:
+    neighbor = parsed_neighbor('asn4 require;')
+
+    assert retried(neighbor, [ASN4Capability(65002)]).unsupported_capability() is None
+
+
+def test_a_retry_without_capabilities_requires_nothing_which_was_not_asked_for() -> None:
+    neighbor = parsed_neighbor('asn4 enable; route-refresh enable;')
+
+    assert retried(neighbor, []).unsupported_capability() is None
+
+
+def test_a_retry_asks_for_no_next_hop_capability_when_we_have_no_triple_to_offer() -> None:
+    neighbor = parsed_neighbor('asn4 enable; nexthop require;')
+    assert NEXTHOP in neighbor.capability.required
+
+    assert retried(neighbor, []).unsupported_capability() is None
+
+
+def test_a_retry_mirroring_an_as_we_can_not_advertise_is_a_cease() -> None:
+    """local-as auto towards AS_TRANS with no capability: new_open() answers it the same way."""
+    neighbor = negotiation.neighbor(local_as=0, peer_as=0)
+    neighbor.capability.required = frozenset({ROUTE_REFRESH})
+    negotiated = Negotiated(neighbor, Direction.OUT)
+    negotiated.received(negotiation.open_message(asn=23456, router_id='192.0.2.1'))
+    negotiated.sent(negotiation.open_message(asn=23456, router_id='192.0.2.2'))
+
+    notify = negotiated.unsupported_capability()
+
+    assert notify is not None
+    assert (notify.code, notify.subcode) == (6, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_peering_refused_after_a_retry_is_told_why_and_is_not_restarted() -> None:
+    neighbor = parsed_neighbor('asn4 require;')
+    peer, _ = negotiation.peer(neighbor)
+    peer.capabilities_refused = True
+    protocol = Protocol(peer)
+    theirs = negotiation.connect(protocol)
+    try:
+        peer.proto = protocol
+        theirs.sendall(peer_open(neighbor, withheld=set(Capabilities().new(neighbor, False))))
+        await asyncio.wait_for(peer._run(), SESSION_SECONDS)
+        ours, refusal = negotiation.messages(negotiation.received(theirs))
+    finally:
+        theirs.close()
+
+    assert ours[0] == Message.CODE.OPEN
+    assert ours[1][OPTIONAL_PARAMETERS_LENGTH_OFFSET - Message.HEADER_LEN] == 0
+    assert refusal == (Message.CODE.NOTIFICATION, bytes([OPEN_MESSAGE_ERROR, UNSUPPORTED_CAPABILITY]) + ASN4_TLV)
+    assert not peer._restart
