@@ -112,3 +112,30 @@ def test_attributes_with_no_route_which_can_not_be_packed_are_logged(daemon: Dae
     daemon.send(f'peer * announce attributes next-hop 1.2.3.4 {octets(TOO_LONG)}')
     assert sent(daemon) == []
     assert critical == ['update.pack.error reason=attributes_too_large']
+
+
+# with one of LONGEST the attributes are together too long for the field giving their length as well
+@pytest.mark.parametrize('size', [LARGE, LONGEST])
+def test_attributes_with_no_route_wider_than_a_message_are_logged(
+    daemon: Daemon, critical: list[str], size: int
+) -> None:
+    """The peer would answer a message over the negotiated size with Bad Message Length, and close."""
+    daemon.send(f'peer * announce attributes next-hop 1.2.3.4 {octets(size)}')
+    assert sent(daemon) == []
+    assert critical == ['update.pack.error reason=attributes_too_large']
+
+
+def test_attributes_with_no_route_may_fill_a_message(daemon: Daemon, critical: list[str]) -> None:
+    command = 'peer * announce attributes next-hop 1.2.3.4 '
+    daemon.send(command + octets(LARGE // 2))
+    (message,) = sent(daemon)
+    room = session(daemon).msg_size - len(message)
+
+    daemon.send(command + octets(LARGE // 2 + room))
+    (message,) = sent(daemon)
+    assert len(message) == session(daemon).msg_size
+    assert critical == []
+
+    daemon.send(command + octets(LARGE // 2 + room + 1))
+    assert sent(daemon) == []
+    assert critical == ['update.pack.error reason=attributes_too_large']

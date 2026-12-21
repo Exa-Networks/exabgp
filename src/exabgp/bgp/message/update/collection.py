@@ -720,6 +720,11 @@ class UpdateCollection:
         except AttributeTooLong:
             log.critical(lazymsg('update.pack.error reason=attributes_too_large'), 'parser')
             return
+        # The same budget as an announcement, except that it may all be used. RFC 4271 6.1:
+        # the peer answers a longer message with Bad Message Length, and closes the session.
+        if len(attr) > negotiated.msg_size - 19 - 2 - 2:
+            log.critical(lazymsg('update.pack.error reason=attributes_too_large'), 'parser')
+            return
         yield Message.frame(Message.CODE.UPDATE, UpdateCollection.prefix(b'') + UpdateCollection.prefix(attr))
 
     # The routes MUST have the same attributes ...
