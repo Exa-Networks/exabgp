@@ -11,6 +11,7 @@ from typing import ClassVar
 
 from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.update.attribute.bgpls.linkstate import BaseLS, LinkState
+from exabgp.util import hexstring
 from exabgp.util.intvalue import json_number
 from exabgp.util.types import Buffer
 
@@ -65,8 +66,18 @@ class IsisArea(BaseLS):
         itself, so the two paths disagreed on the type.  The merge renders content, so the
         disagreement would have changed a string into a number for every consumer.  It is
         an identifier rather than a quantity, and nothing does arithmetic on it.
+
+        CPython refuses to print an integer past a number of digits, 4300 unless it was
+        configured otherwise, and a peer reaches that with some 1786 octets.  The decoder has
+        accepted the TLV by then, so the ValueError left the API writer and reset the session.
+        Such an area is given in hex.  The refusal itself is what is asked, not a size of our
+        own: the limit can be raised, lowered or removed, so any constant would change what
+        some installation prints in decimal today.
         """
-        return str(int(self._packed.hex(), 16))
+        try:
+            return str(int(self._packed.hex(), 16))
+        except ValueError:
+            return hexstring(self._packed)
 
     def json(self, compact: bool = False) -> str:
         return f'"{self.JSON}": {json.dumps([self.content], default=json_number)}'
