@@ -17,11 +17,13 @@ from exabgp.bgp.neighbor.settings import NeighborSettings
 from exabgp.protocol.family import FamilyTuple
 from exabgp.protocol.ip import IPRange
 
+# a neighbor, and the operational messages to send it
+Prepared = tuple[Neighbor, list[OperationalFamily]]
 
-def _init(neighbor: Neighbor, operational: list[OperationalFamily], neighbors: dict[str, Neighbor]) -> None:
+
+def _init(neighbor: Neighbor, operational: list[OperationalFamily]) -> None:
     families = neighbor.families()
     for route in neighbor.routes:
-        route = neighbor.resolve_self(route)
         if route.nlri.family().afi_safi() in families:
             neighbor.rib.outgoing.add_to_rib_watchdog(route)
     for message in operational:
@@ -32,7 +34,6 @@ def _init(neighbor: Neighbor, operational: list[OperationalFamily], neighbors: d
             neighbor.asm[family] = message
         else:
             neighbor.messages.append(message)
-    neighbors[neighbor.name()] = neighbor
 
 
 def session_of(neighbor: Neighbor, family: FamilyTuple) -> Neighbor:
@@ -52,13 +53,16 @@ def session_of(neighbor: Neighbor, family: FamilyTuple) -> Neighbor:
     for afi, safi, nexthop_afi in neighbor.nexthops():
         if (afi, safi) != family:
             session.remove_nexthop(afi, safi, nexthop_afi)
-    session.make_rib()
     return session
 
 
-def install(neighbor_settings: list[NeighborSettings]) -> dict[str, Neighbor]:
-    """The neighbors by name; one per family for a multi-session neighbor."""
-    neighbors: dict[str, Neighbor] = {}
+def prepare(neighbor_settings: list[NeighborSettings]) -> list[Prepared]:
+    """The neighbors, one per family for a multi-session neighbor, with no RIB yet.
+
+    make_rib() gives a neighbor the tables RIB._cache kept for its name, those of the running
+    session. Whatever can refuse a configuration comes before it: this, then api_error().
+    """
+    prepared: list[Prepared] = []
     for each in neighbor_settings:
         neighbor = Neighbor.from_settings(each, rib=False)
         neighbor.routes = [neighbor.resolve_self(route) for route in neighbor.routes]
@@ -66,9 +70,19 @@ def install(neighbor_settings: list[NeighborSettings]) -> dict[str, Neighbor]:
         assert isinstance(neighbor.session.peer_address, IPRange)
         neighbor.range_size = neighbor.session.peer_address.mask.size()
         if neighbor.capability.multi_session.is_enabled() and len(neighbor.families()) > 1:
-            for family in neighbor.families():
-                _init(session_of(neighbor, family), each.operational, neighbors)
-            continue
+            sessions = [session_of(neighbor, family) for family in neighbor.families()]
+        else:
+            sessions = [neighbor]
+        prepared.extend((session, each.operational) for session in sessions)
+    return prepared
+
+
+def by_name(prepared: list[Prepared]) -> dict[str, Neighbor]:
+    return {neighbor.name(): neighbor for neighbor, _ in prepared}
+
+
+def install(prepared: list[Prepared]) -> None:
+    """Give each neighbor its RIB, its routes and its messages: the running sessions change here."""
+    for neighbor, operational in prepared:
         neighbor.make_rib()
-        _init(neighbor, each.operational, neighbors)
-    return neighbors
+        _init(neighbor, operational)

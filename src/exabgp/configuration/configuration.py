@@ -444,7 +444,7 @@ class Configuration(_Configuration):
             return self.error.set(f'problem parsing configuration file\nerror message: {exc}')
 
     def _reload(self) -> bool:
-        from exabgp.configuration.grammar.install import install
+        from exabgp.configuration.grammar.install import by_name, install, prepare
         from exabgp.configuration.grammar.read import read_file, read_text
 
         # created by from_settings(): nothing to read, the neighbors are there
@@ -468,13 +468,16 @@ class Configuration(_Configuration):
 
         processes = cli_processes()
         processes.update({name: process.to_dict() for name, process in settings.processes.items()})
-        neighbors = install(settings.neighbors)
-        # checked before anything is replaced: a reload which fails keeps what was running
+        prepared = prepare(settings.neighbors)
+        neighbors = by_name(prepared)
+        # checked before anything is replaced: a reload which fails keeps what was running, and
+        # install() changes the RIB of the running neighbors
         error = api_error(neighbors, processes)
         if error:
             self._previous_neighbors = {}
             return self.error.set(error)
 
+        install(prepared)
         self.processes = processes
         self.neighbors = neighbors
         self._settings = settings
