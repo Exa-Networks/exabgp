@@ -828,12 +828,24 @@ class Peer:
                 self.id(),
             )
             self._supersede()
-
+        self._abandon_connect()
         self.proto = Protocol(self).accept(connection)
         self.fsm_runner.clear()
         # Let's make sure we do some work with this connection
         self._delay.reset()
         return None
+
+    def _abandon_connect(self) -> None:
+        """Stop the task still opening our own connection, the peer's having come first.
+
+        Left to run, a connection which then failed closed the one accepted meanwhile, and
+        one which succeeded took its place: either way the peer was sent nothing on it. The
+        loop in run() starts a session on the connection accepted. A task which waits for a
+        connection (bgp.passive, FSM ACTIVE) is given this one, and is left alone.
+        """
+        assert self.proto is None, 'a session with a connection is superseded, not abandoned'
+        if self.fsm != FSM.ACTIVE:
+            self._cancel_session()
 
     def _supersede(self) -> None:
         """Close the connection an incoming one replaces, and stop the task running it.
@@ -1029,6 +1041,8 @@ class Peer:
     def _adopt(self, connection: Incoming, received: Open, sent: Open | None) -> None:
         """Make the held connection the session, which goes on from the OPENs exchanged on it."""
         assert connection.io is not None, 'the connection kept is the one whose OPEN was just read'
+        # ours may have ended while the OPEN was awaited, and another be on its way already
+        self._abandon_connect()
         # made again, so the session is over the neighbour of now, should a reload have run
         taken = Protocol(self).accept(connection)
         taken.open_read = received
