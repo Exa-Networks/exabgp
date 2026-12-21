@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import ipaddress
 import json
 import re
 import readline
@@ -363,6 +364,11 @@ class CommandCompleter:
         expansions_made = False
 
         for token in tokens:
+            if self._is_chosen_value(current_context, token):
+                expanded_tokens.append(token)
+                current_context.append(token)
+                continue
+
             # Get completions for this token in the current context
             # IMPORTANT: _get_completions will try fuzzy if no exact matches,
             # but we only want to auto-expand on exact prefix matches.
@@ -383,6 +389,25 @@ class CommandCompleter:
                 current_context.append(token)
 
         return (expanded_tokens, expansions_made)
+
+    @staticmethod
+    def _is_chosen_value(before: list[str], token: str) -> bool:
+        """Whether a token is what the user chose, rather than a word of the command cut short.
+
+        10.0.0.1 is a whole address, whatever other peer has one which starts with it, and the
+        watchdog named `lab` is not the start of `label`.
+        """
+        # most tokens are not an address: the question is then where this one is
+        with contextlib.suppress(ValueError):
+            ipaddress.ip_address(token)
+            return True
+        if not before:
+            return False
+        # inside the list a keyword takes, or right after a keyword which takes a value
+        if any(before.count(opening) > before.count(closing) for opening, closing in ('[]', '()')):
+            return True
+        keyword = route_help(before[-1])
+        return keyword is not None and bool(keyword.hint)
 
     def _display_matches_and_redraw(self, matches: list[str], current_line: str, show_help: bool = False) -> None:
         """Display completion matches with descriptions (one per line) and redraw the prompt.
