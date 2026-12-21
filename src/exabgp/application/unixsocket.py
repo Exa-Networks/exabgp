@@ -641,6 +641,23 @@ class Control:
             return [self._stdin, self.server_socket.fileno()]
         return None
 
+    def _must_read_first(self) -> bool:
+        """Whether a client holds a place we would refuse, and has something to say: it may be leaving.
+
+        The poll which found the newcomer may have looked at the others before it: they are
+        looked at again, as a client which left did so before the next one came.
+        """
+        if self.multi_client_mode:
+            holding = list(self.clients) if len(self.clients) >= self.max_clients else []
+        else:
+            holding = [self.client_fd] if self.client_fd else []
+        if not holding:
+            return False
+        poller = select.poll()
+        for fd in holding:
+            poller.register(fd, select.POLLIN)
+        return bool(poller.poll(0))
+
     def _accept(self, server_socket: socket.socket) -> bool:
         """Take the connection waiting on the server socket, False if that failed."""
         try:
@@ -805,8 +822,14 @@ class Control:
                 # Timeout, no client - continue waiting
                 continue
 
-            # Accept new client connection
-            if self.server_socket and self.server_socket.fileno() in ready and not self._accept(self.server_socket):
+            # Accept new client connection, unless it has to wait for another one to be read:
+            # it is still there to be accepted next time round
+            if (
+                self.server_socket
+                and self.server_socket.fileno() in ready
+                and not self._must_read_first()
+                and not self._accept(self.server_socket)
+            ):
                 continue
 
             # Read from client sockets
