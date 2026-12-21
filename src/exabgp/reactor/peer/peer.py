@@ -1458,7 +1458,19 @@ class Peer:
             self.neighbor.rib.outgoing.replace_reload(previous, pending.routes)
             self._neighbor = None
 
-    async def _read_message_or_none(self) -> Message | None:
+    def _read_wait(self, new_routes: UpdateSender | None) -> float:
+        """How long to wait for a message: not at all with routes ready to be sent.
+
+        Waiting between two batches kept a quiet peer to some 250 messages a second. It is
+        still what paces a neighbor with a rate-limit, and there is nothing to hurry for
+        while the peer has yet to read what it was last sent.
+        """
+        assert self.proto is not None
+        if not new_routes or self.neighbor.rate_limit > 0 or self.proto.unsent():
+            return MESSAGE_READ_SECONDS
+        return 0.0
+
+    async def _read_message_or_none(self, wait: float = MESSAGE_READ_SECONDS) -> Message | None:
         """Read the next message, or None when none arrived in time or API commands were applied.
 
         Waiting the whole timeout with a route just queued delayed it by as much: a helper's
@@ -1473,7 +1485,7 @@ class Peer:
         readers = self.reactor.asynchronous.readers
         message: Message | None
         try:
-            async with asyncio.timeout(MESSAGE_READ_SECONDS) as deadline:
+            async with asyncio.timeout(wait) as deadline:
                 readers.add(deadline)
                 connection.when_sent = lambda: self._read_no_longer(deadline)
                 try:
@@ -1611,7 +1623,7 @@ class Peer:
                 ctx.neighbor = self.neighbor
 
                 # Read message with timeout
-                message = await self._read_message_or_none()
+                message = await self._read_message_or_none(self._read_wait(new_routes))
 
                 # Keepalive handling
                 self.recv_timer.check_ka(message)

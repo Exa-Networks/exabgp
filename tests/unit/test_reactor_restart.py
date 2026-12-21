@@ -1688,7 +1688,7 @@ class TestReactorRestart(unittest.TestCase):
         seen_ctx_neighbor: list[Any] = []
         fake_message = Mock(name='inbound_msg')
 
-        async def fake_read() -> Any:
+        async def fake_read(_wait: float) -> Any:
             peer.reconfigure(new_neighbor)
             return fake_message
 
