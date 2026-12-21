@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Mapping
 from struct import pack
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
     from exabgp.bgp.message.open.capability.negotiated import Negotiated
@@ -292,17 +292,21 @@ class MPNLRICollection:
         sent when the operator wrote `redirect-simpson` or `redirect-to-nexthop-simpson`.
         """
         from exabgp.bgp.message.update.attribute.attribute import Attribute
-        from exabgp.bgp.message.update.attribute.community.extended.communities import ExtendedCommunities
+        from exabgp.bgp.message.update.attribute.community.extended.communities import (
+            EXTENDED_COMMUNITY_SIZE,
+            extended_community_octets,
+        )
+        from exabgp.bgp.message.update.attribute.community.extended.community import registry_type
         from exabgp.bgp.message.update.attribute.community.extended.traffic import TrafficNextHopSimpson
 
         communities = self._attributes.get(Attribute.CODE.EXTENDED_COMMUNITY)
         if communities is None:
             return False
-        # the attribute stored under EXTENDED_COMMUNITY is the EXTENDED_COMMUNITY attribute
+        redirect = (TrafficNextHopSimpson.COMMUNITY_TYPE, TrafficNextHopSimpson.COMMUNITY_SUBTYPE)
+        octets = extended_community_octets(communities)
         return any(
-            community.COMMUNITY_TYPE == TrafficNextHopSimpson.COMMUNITY_TYPE
-            and community.COMMUNITY_SUBTYPE == TrafficNextHopSimpson.COMMUNITY_SUBTYPE
-            for community in cast(ExtendedCommunities, communities).communities
+            (registry_type(octets[offset]), octets[offset + 1]) == redirect
+            for offset in range(0, len(octets), EXTENDED_COMMUNITY_SIZE)
         )
 
     def _encode_nexthop(

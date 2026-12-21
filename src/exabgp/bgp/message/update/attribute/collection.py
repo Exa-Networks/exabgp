@@ -57,6 +57,7 @@ from exabgp.bgp.message.update.attribute.attribute import (
 # For bagpipe
 from exabgp.bgp.message.update.attribute.community import Communities, Community
 from exabgp.bgp.message.update.attribute.community.extended.communities import (
+    EXTENDED_COMMUNITY_SIZE,
     ExtendedCommunities,
     ExtendedCommunitiesBase,
     extended_community_octets,
@@ -458,11 +459,10 @@ class AttributeCollection(MutableMapping[int, Attribute]):
         """The Route Targets carried, eight octets each, the T bit cleared so either form matches."""
         if Attribute.CODE.EXTENDED_COMMUNITY not in self:
             return []
-        # the attribute stored under EXTENDED_COMMUNITY is the EXTENDED_COMMUNITY attribute
-        communities = cast(ExtendedCommunities, self[Attribute.CODE.EXTENDED_COMMUNITY])
+        octets = extended_community_octets(self[Attribute.CODE.EXTENDED_COMMUNITY])
         targets = []
-        for community in communities.communities:
-            packed = bytes(community.pack())
+        for offset in range(0, len(octets), EXTENDED_COMMUNITY_SIZE):
+            packed = octets[offset : offset + EXTENDED_COMMUNITY_SIZE]
             kind = packed[0] & ROUTE_TARGET_TYPE_MASK
             # RFC 4360 4, RFC 5668: the three Route Targets share sub-type 0x02
             if packed[1] == ROUTE_TARGET_SUBTYPE and kind in ROUTE_TARGET_TYPES:

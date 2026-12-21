@@ -15,8 +15,13 @@ import pytest
 from exabgp.bgp.message.direction import Direction
 from exabgp.bgp.message.open.asn import ASN
 from exabgp.bgp.message.open.capability.negotiated import Negotiated
+from exabgp.bgp.message.update.attribute.collection import AttributeCollection
+from exabgp.bgp.message.update.attribute.community.extended.rt import RouteTargetASN2Number
+from exabgp.bgp.message.update.nlri.rtc import RTC
 from exabgp.bgp.neighbor import Neighbor
 from exabgp.configuration.configuration import Configuration
+from exabgp.protocol.ip import IP
+from exabgp.rib.route import Route
 from tests.api_daemon import FIRST, Daemon
 
 
@@ -101,3 +106,53 @@ def test_an_api_route_with_an_as_path_of_octets_is_sent(daemon: Daemon) -> None:
     assert daemon.send(f'peer * announce route 10.0.0.0/24 next-hop 1.2.3.4 {AS_PATH}') == ['done']
     (message,) = sent(daemon.neighbor(FIRST))
     assert message.count(AS_PATH_OCTETS) == 1
+
+
+# ===================================================================== EXTENDED_COMMUNITY
+
+
+def vpn_neighbor(octets: str) -> Neighbor:
+    """A neighbor filtering by Route Target, with one VPN route whose communities are octets."""
+    route = f'route 10.0.0.0/24 rd 1:1 label 100 next-hop 192.0.2.2 attribute [ 0x10 0xc0 0x{octets} ];'
+    return configured(f'static {{ {route} }}', options='route-target-filter true;')
+
+
+def member_of(neighbor: Neighbor, target: int) -> None:
+    """Hold the RT membership NLRI by which the peer asks for Route Target 65000:<target>."""
+    nlri = RTC.make_rtc(ASN(65001), RouteTargetASN2Number.make_route_target(65000, target))
+    neighbor.rib.incoming.update_cache(Route(nlri, AttributeCollection(), IP.from_string('192.0.2.1')))
+
+
+# a rate-limit, then the Route Target 65000:1
+TARGET_OCTETS = '8006000000000000' + '0002fde800000001'
+
+
+@pytest.mark.parametrize('target, messages', [(1, 1), (2, 0)])
+def test_the_route_target_filter_reads_communities_of_octets(target: int, messages: int) -> None:
+    neighbor = vpn_neighbor(TARGET_OCTETS)
+    member_of(neighbor, target)
+    assert len(sent(neighbor)) == messages
+
+
+def test_octets_which_are_not_communities_hold_no_route_target() -> None:
+    neighbor = vpn_neighbor(TARGET_OCTETS[:-2])
+    member_of(neighbor, 1)
+    assert sent(neighbor) == []
+
+
+@pytest.mark.parametrize(
+    'community, next_hop',
+    # redirect to the next-hop (draft-simpson-idr-flowspec-redirect-ip), then a rate-limit
+    [('0800000000000000', '04 01020304'), ('8006000000000000', '00')],
+)
+def test_a_flow_route_reads_its_redirection_in_communities_of_octets(
+    daemon: Daemon, community: str, next_hop: str
+) -> None:
+    """The next-hop of a flow route is sent with the one community which gives it a meaning."""
+    octets = f'attribute [ 0x10 0xc0 0x{community} ]'
+    command = f'peer * announce ipv4 flow destination 10.0.0.0/24 {octets} redirect-simpson 1.2.3.4'
+    assert daemon.send(command) == ['done']
+    (message,) = sent(daemon.neighbor(FIRST))
+    # MP_REACH_NLRI: AFI 1, SAFI 133, the next-hop and its length, a reserved octet, the NLRI
+    assert bytes.fromhex(f'0001 85 {next_hop} 00 05 0118 0a0000') in message
+    assert bytes.fromhex(community) in message
