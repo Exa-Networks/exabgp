@@ -620,6 +620,7 @@ class Peer:
         """Point an active Protocol and its Negotiated state at the current Neighbor."""
         if self.proto is None:
             return
+        self.neighbor.session.adopt_discovery(self.proto.neighbor.session)
         self.proto.neighbor = self.neighbor
         self.proto.negotiated.neighbor = self.neighbor
         self.proto.negotiated.role_otc = self.neighbor.session.role_otc
@@ -1072,10 +1073,7 @@ class Peer:
                 raise Interrupted('connection failed')
 
             if proto.neighbor is not self.neighbor:
-                if self.neighbor.session.auto_discovery and not proto.neighbor.session.auto_discovery:
-                    self.neighbor.session.local_address = proto.neighbor.session.local_address
-                    if self.neighbor.session.router_id is None:
-                        self.neighbor.session.router_id = proto.neighbor.session.router_id
+                self.neighbor.session.adopt_discovery(proto.neighbor.session)
                 proto.neighbor = self.neighbor
                 proto.negotiated = Negotiated.make_negotiated(self.neighbor, Direction.IN)
 

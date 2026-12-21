@@ -39,7 +39,8 @@ _NEIGHBOR_RUNTIME = frozenset({'uid', 'rib', 'counter', 'previous', 'eor', 'refr
 
 
 def _dataclass_state(value: Any) -> dict[str, Any]:
-    return {each.name: getattr(value, each.name) for each in dataclasses.fields(value)}
+    """The fields a configuration can give: one which is not in __init__ is found while running."""
+    return {each.name: getattr(value, each.name) for each in dataclasses.fields(value) if each.init}
 
 
 def route_state(route: Any) -> tuple[Any, ...]:

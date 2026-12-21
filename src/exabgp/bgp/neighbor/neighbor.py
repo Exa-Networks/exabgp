@@ -345,11 +345,10 @@ class Neighbor:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Neighbor):
             return False
-        # Comparing local_address is skipped in the case where either
-        # peer is configured to auto discover its local address. In
-        # this case it can happen that one local_address is None and
-        # the other one will be set to the auto disocvered IP address.
-        auto_discovery = self.session.auto_discovery or other.session.auto_discovery
+        # Comparing local_address is skipped where both neighbors are configured to
+        # discover it: one may be running with the address its connection gave it,
+        # when the other, just loaded, has none yet.
+        both_automatic = self.session.local_automatic and other.session.local_automatic
         return (
             self.session.router_id == other.session.router_id
             and self.session.local_as == other.session.local_as
@@ -389,9 +388,8 @@ class Neighbor:
             and self.auto_flush == other.auto_flush
             and self.adj_rib_in == other.adj_rib_in
             and self.adj_rib_out == other.adj_rib_out
-            and (auto_discovery or self.session.local_address == other.session.local_address)
+            and (both_automatic or self.session.local_address == other.session.local_address)
             and self.capability == other.capability
-            and self.session.auto_discovery == other.session.auto_discovery
             and self.families() == other.families()
             # what the OPEN advertises for each family. Not prefix_limit: it is ours alone, the
             # peer never learns it, and reconfigure() applies it to the running session

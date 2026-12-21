@@ -131,7 +131,7 @@ class Protocol:
         assert self.neighbor.session.peer_address is not None
         local = (
             self.neighbor.session.md5_ip.top()
-            if not self.neighbor.session.auto_discovery and self.neighbor.session.md5_ip
+            if not self.neighbor.session.local_automatic and self.neighbor.session.md5_ip
             else ''
         )
         peer = self.neighbor.session.peer_address.top()
@@ -171,6 +171,7 @@ class Protocol:
             self.peer.reactor.processes.connected(self.peer.neighbor)
 
         if not local:
+            self.neighbor.session.local_discovered = self.neighbor.session.local_automatic
             self.neighbor.session.local_address = IP.from_string(self.connection.local)
             if self.neighbor.session.router_id is None and self.neighbor.session.local_address.afi == AFI.ipv4:
                 self.neighbor.session.router_id = RouterID(self.neighbor.session.local_address.top())

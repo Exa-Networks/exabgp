@@ -48,6 +48,8 @@ class Session:
 
     # With defaults (non-None where possible)
     local_address: IP = field(default_factory=lambda: IP.NoNextHop)  # NoNextHop = auto-discovery
+    # local_address was auto, and is the one the connection gave: not configured, so not in __init__
+    local_discovered: bool = field(default=False, init=False)
     local_link_local: IP | None = None  # Link-local address for IPv6 (fe80::/10)
     local_as: ASN = field(default_factory=lambda: ASN(0))  # 0 = auto (mirror peer)
     peer_as: ASN = field(default_factory=lambda: ASN(0))  # 0 = auto
@@ -91,6 +93,20 @@ class Session:
     def auto_discovery(self) -> bool:
         """True if local_address should be auto-discovered from TCP connection."""
         return self.local_address is IP.NoNextHop
+
+    @property
+    def local_automatic(self) -> bool:
+        """True if the configuration says `local-address auto`, before and after it is discovered."""
+        return self.auto_discovery or self.local_discovered
+
+    def adopt_discovery(self, previous: Session) -> None:
+        """Take over a running connection: where we are auto, its address is the one discovered."""
+        if not self.auto_discovery or previous.auto_discovery:
+            return
+        self.local_address = previous.local_address
+        self.local_discovered = True
+        if self.router_id is None:
+            self.router_id = previous.router_id
 
     def infer(self) -> None:
         """Derive optional fields from required ones.
