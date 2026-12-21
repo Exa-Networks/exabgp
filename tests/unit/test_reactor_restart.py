@@ -830,6 +830,334 @@ class TestReactorRestart(unittest.TestCase):
         reactor.restart()
         self.assertEqual(peer._delay._next, saved)
 
+    def test_back_to_back_reloads_withdraw_intermediate_static_routes(self) -> None:
+        """Back-to-back reloads [A] -> [B] -> [C] must withdraw B as well as A, and reestablish(None) keeps staging."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.1.0/24')
+        reactor, config_path, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+
+        config_path.write_text(
+            _neighbor_block('127.0.0.2', hold_time=90, static_prefix='10.0.2.0/24'), encoding='utf-8'
+        )
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        config_path.write_text(
+            _neighbor_block('127.0.0.2', hold_time=60, static_prefix='10.0.3.0/24'), encoding='utf-8'
+        )
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+
+        # reestablish() without a neighbor argument must not discard the staged reload.
+        staged = reactor.configuration.neighbors[key]
+        peer.reestablish()
+        self.assertIs(peer._neighbor, staged)
+
+        peer._close('closing')
+        peer._prepare_next_session()
+        self.assertEqual(_cached_prefixes(peer), {'10.0.3.0/24'})
+
+        # Same invariant for route-only back-to-back reloads applied via _apply_reload().
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+        config_path.write_text(
+            _neighbor_block('127.0.0.2', hold_time=60, static_prefix='10.0.4.0/24'), encoding='utf-8'
+        )
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        config_path.write_text(
+            _neighbor_block('127.0.0.2', hold_time=60, static_prefix='10.0.5.0/24'), encoding='utf-8'
+        )
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        peer._apply_reload()
+        self.assertEqual(_cached_prefixes(peer), {'10.0.5.0/24'})
+
+    def test_teardown_then_modified_reload_during_connect_keeps_peer_alive(self) -> None:
+        """Restartable teardown + modified reload mid-_connect() must not exit Peer.run() or drop the peer."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
+        reactor, config_path, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        sock_a, sock_b = socket.socketpair()
+        connected_event = asyncio.Event()
+        never_finish = asyncio.Event()
+        old_passive = getenv().bgp.passive
+
+        async def fake_connect(proto_self: Protocol) -> bool:
+            conn = Outgoing(AFI.ipv4, '127.0.0.2', '127.0.0.1')
+            conn.io = sock_a
+            proto_self.connection = conn
+            connected_event.set()
+            await never_finish.wait()
+            return False
+
+        async def scenario() -> None:
+            getenv().bgp.passive = False
+            try:
+                with patch.object(Protocol, 'connect', fake_connect):
+                    peer.start_async_task()
+                    await asyncio.wait_for(connected_event.wait(), timeout=2.0)
+
+                    peer.teardown(Notify(6, 4))
+                    config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, passive=False), encoding='utf-8')
+                    self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+                    await asyncio.sleep(0.05)
+
+                    assert peer._async_task is not None
+                    self.assertFalse(peer._async_task.done())
+                    self.assertTrue(peer._restart)
+                    self.assertIsNone(peer._teardown)
+                    await reactor._run_async_peers()
+                    self.assertIn(key, reactor._peers)
+            finally:
+                peer.stop()
+                if peer._async_task is not None and not peer._async_task.done():
+                    peer._async_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await peer._async_task
+                getenv().bgp.passive = old_passive
+                sock_a.close()
+                sock_b.close()
+
+        asyncio.run(scenario())
+
+    def test_quick_disable_edit_then_enable_revert_does_not_teardown_established_session(self) -> None:
+        """Reverting shutdown+edits back to the live Neighbor must not spuriously tear down the session."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, shutdown=False)
+        reactor, config_path, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+
+        config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, shutdown=True), encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        self.assertTrue(peer.disabled())
+
+        config_path.write_text(_neighbor_block('127.0.0.2', hold_time=180, shutdown=False), encoding='utf-8')
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+
+        self.assertFalse(peer.disabled())
+        self.assertIsNone(peer._teardown)
+        self.assertIs(peer.neighbor, reactor.configuration.neighbors[key])
+
+    def test_api_disable_restart_unchanged_then_api_enable_reestablishes(self) -> None:
+        """API enable after restart() on an unchanged disabled active session must trigger (6, 3) reestablish."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, shutdown=False)
+        reactor, _, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.ESTABLISHED)
+        peer._restarted = False
+
+        peer.disable(Notify(6, 2, 'maintenance'))
+        reactor.restart()
+        self.assertTrue(peer.disabled())
+        self.assertTrue(peer._deferred_reestablish)
+
+        peer.enable()
+
+        self.assertFalse(peer.disabled())
+        self.assertIsNotNone(peer._teardown)
+        assert peer._teardown is not None
+        self.assertEqual((peer._teardown.code, peer._teardown.subcode), (6, 3))
+        self.assertFalse(peer._teardown_by_operator)
+        self.assertTrue(peer._restarted)
+        self.assertFalse(peer._deferred_reestablish)
+
+    def test_global_passive_disable_resets_fsm_to_idle_and_reports_disabled(self) -> None:
+        """Disabling under exabgp.bgp.passive must reset FSM to IDLE so cli_data reports DISABLED."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
+        reactor, _, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        old_passive = getenv().bgp.passive
+
+        async def scenario() -> None:
+            getenv().bgp.passive = True
+            task = asyncio.create_task(peer.run())
+            try:
+                await asyncio.sleep(0.02)
+                self.assertEqual(peer.fsm, FSM.ACTIVE)
+                peer.disable(Notify(6, 2, 'maintenance'))
+                await asyncio.sleep(0.05)
+
+                self.assertFalse(task.done())
+                self.assertTrue(peer.disabled())
+                self.assertEqual(peer.fsm, FSM.IDLE)
+                self.assertEqual(peer.cli_data()['state'], 'DISABLED')
+            finally:
+                peer.stop()
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                getenv().bgp.passive = old_passive
+
+        asyncio.run(scenario())
+
+    def test_replacing_stopping_peer_closes_open_proto_and_cancels_restart_timer(self) -> None:
+        """Replacing a stopping() peer must close its open socket and cancel any Graceful Restart timer."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, passive=True)
+        reactor, config_path, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        old_peer = reactor._peers[key]
+
+        async def scenario() -> None:
+            sock_a, sock_b = socket.socketpair()
+            try:
+                proto = Protocol(old_peer)
+                conn = Outgoing(AFI.ipv4, '127.0.0.2', '127.0.0.1')
+                conn.io = sock_a
+                proto.connection = conn
+                old_peer.proto = proto
+                old_peer.teardown(Notify(6, 3), restart=False)
+                self.assertTrue(old_peer.stopping())
+                timer = asyncio.get_running_loop().call_later(60, old_peer._restart_time_expired)
+                old_peer._restart_timer = timer
+
+                config_path.write_text(initial, encoding='utf-8')
+                self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+
+                new_peer = reactor._peers[key]
+                self.assertIsNot(new_peer, old_peer)
+                self.assertEqual(sock_a.fileno(), -1)
+                self.assertIsNone(old_peer.proto)
+                self.assertTrue(timer.cancelled())
+                self.assertIsNone(old_peer._restart_timer)
+            finally:
+                sock_a.close()
+                sock_b.close()
+
+        asyncio.run(scenario())
+
+    def test_disable_and_enable_drop_contender_on_active_session(self) -> None:
+        """disable() drops held contenders even when proto is active, and enable() drops them on (6, 3) upgrade."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, passive=True)
+        reactor, config_path, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.OPENSENT)
+
+        async def scenario() -> None:
+            sock_a, sock_b = socket.socketpair()
+            sock_c, sock_d = socket.socketpair()
+            try:
+                contender = Protocol(peer)
+                conn_a = Outgoing(AFI.ipv4, '127.0.0.2', '127.0.0.1')
+                conn_a.io = sock_a
+                contender.connection = conn_a
+                peer._contender = contender
+                peer._contender_task = asyncio.create_task(asyncio.sleep(60))
+                await asyncio.sleep(0)
+
+                peer.disable(Notify(6, 2, 'maintenance'))
+                await asyncio.sleep(0)
+
+                self.assertIsNone(peer._contender)
+                self.assertIsNone(peer._contender_task)
+                self.assertEqual(sock_a.fileno(), -1)
+
+                # Attach another contender while disabled with a deferred modified reload, then enable().
+                config_path.write_text(_neighbor_block('127.0.0.2', hold_time=90, passive=True), encoding='utf-8')
+                self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+
+                contender2 = Protocol(peer)
+                conn_c = Outgoing(AFI.ipv4, '127.0.0.2', '127.0.0.1')
+                conn_c.io = sock_c
+                contender2.connection = conn_c
+                peer._contender = contender2
+                peer._contender_task = asyncio.create_task(asyncio.sleep(60))
+                await asyncio.sleep(0)
+
+                peer.enable()
+                await asyncio.sleep(0)
+
+                self.assertIsNone(peer._contender)
+                self.assertIsNone(peer._contender_task)
+                self.assertEqual(sock_c.fileno(), -1)
+                self.assertIsNotNone(peer._teardown)
+                assert peer._teardown is not None
+                self.assertEqual((peer._teardown.code, peer._teardown.subcode), (6, 3))
+            finally:
+                sock_a.close()
+                sock_b.close()
+                sock_c.close()
+                sock_d.close()
+
+        asyncio.run(scenario())
+
+    def test_unchanged_reload_during_connect_rebinds_proto_and_preserves_auto_discovery(self) -> None:
+        """An unchanged reload mid-_connect() rebinds proto.neighbor/negotiated and keeps auto-discovered address."""
+        auto_cfg = (
+            'neighbor 127.0.0.2 {\n'
+            '    router-id 127.0.0.1;\n'
+            '    local-address auto;\n'
+            '    local-as 65001;\n'
+            '    peer-as 65002;\n'
+            '    hold-time 180;\n'
+            '    passive false;\n'
+            '    family { ipv4 unicast; }\n'
+            '}\n'
+        )
+        reactor, config_path, _ = self._build_reactor(auto_cfg)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        old_neighbor = peer.neighbor
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fake_connect(proto_self: Protocol) -> bool:
+            started.set()
+            await release.wait()
+            proto_self.neighbor.session.local_address = IP.from_string('127.0.0.99')
+            return True
+
+        async def scenario() -> None:
+            with patch.object(Protocol, 'connect', fake_connect):
+                task = asyncio.create_task(peer._connect())
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+
+                config_path.write_text(auto_cfg, encoding='utf-8')
+                self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+                new_neighbor = reactor.configuration.neighbors[key]
+                self.assertIsNot(new_neighbor, old_neighbor)
+
+                release.set()
+                await asyncio.wait_for(task, timeout=2.0)
+
+                assert peer.proto is not None
+                self.assertIs(peer.proto.neighbor, new_neighbor)
+                self.assertIs(peer.proto.negotiated._neighbor, new_neighbor)
+                self.assertEqual(str(new_neighbor.session.local_address), '127.0.0.99')
+
+        asyncio.run(scenario())
+
+    def test_api_disable_route_reload_enable_while_handshaking_swaps_neighbor(self) -> None:
+        """enable() while handshaking (OPENSENT) applies a deferred non-modified neighbor immediately."""
+        initial = _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.1.0/24')
+        reactor, config_path, _ = self._build_reactor(initial)
+        (key,) = reactor.configuration.neighbors.keys()
+        peer = reactor._peers[key]
+        peer.proto = Protocol(peer)
+        peer.fsm.change(FSM.OPENSENT)
+
+        peer.disable(Notify(6, 2, 'maintenance'))
+        config_path.write_text(
+            _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.2.0/24'), encoding='utf-8'
+        )
+        self.assertTrue(reactor.reload(), str(reactor.configuration.error))
+        new_neighbor = reactor.configuration.neighbors[key]
+        self.assertIs(peer._neighbor, new_neighbor)
+
+        peer.enable()
+
+        self.assertIsNone(peer._teardown)
+        self.assertFalse(peer._teardown_by_operator)
+        self.assertIs(peer.neighbor, new_neighbor)
+        self.assertIsNone(peer._neighbor)
+        self.assertEqual(_cached_prefixes(peer), {'10.0.2.0/24'})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -778,14 +778,13 @@ class Reactor:
             existing = self._peers.get(key)
             if existing is None or existing.stopping():
                 if existing is not None:
-                    existing._cancel_session()
-                    existing._drop_contender()
+                    existing._stop('replaced', None)
                     existing.stop_async_task()
                 log.debug(lazymsg('peer.adding name={name}', name=neighbor.name()), 'reactor')
                 self._peers[key] = Peer(neighbor, self)
             else:
                 peer = existing
-                self._reload_shutdown(peer, neighbor)
+                self._reload_shutdown(peer, neighbor, recheck_reload=False)
                 # Keep a disabled peer's (6, 2) teardown intact; and when no session is
                 # active, swap the Neighbor directly via reconfigure() instead of leaving
                 # a stale Neighbor and a pending (6, 3) teardown for the next connection.
@@ -794,7 +793,7 @@ class Reactor:
                 if peer.has_session():
                     if peer.disabled():
                         log.debug(lazymsg('{s} key={key} action=defer', s=status, key=key), 'reactor')
-                        peer.defer_neighbor(neighbor)
+                        peer.defer_neighbor(neighbor, reestablish=reestablish_all)
                     elif reestablish_all or modified:
                         log.debug(lazymsg('{s} key={key} action=reestablish', s=status, key=key), 'reactor')
                         peer.reestablish(neighbor)
@@ -845,7 +844,7 @@ class Reactor:
         return True
 
     @staticmethod
-    def _reload_shutdown(peer: Peer, neighbor: Neighbor) -> None:
+    def _reload_shutdown(peer: Peer, neighbor: Neighbor, *, recheck_reload: bool = True) -> None:
         """Apply `shutdown` if the reload changed it, and otherwise leave the peer be.
 
         `peer <ip> disable` and `enable` change the state without changing the file, so a
@@ -858,7 +857,7 @@ class Reactor:
         if neighbor.shutdown:
             peer.disable(Notify(6, 2, 'disabled by a configuration reload'))
         else:
-            peer.enable()
+            peer.enable(recheck_reload=recheck_reload)
 
     def restart(self) -> None:
         """Kill the BGP session and restart it"""
