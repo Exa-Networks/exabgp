@@ -65,6 +65,9 @@ class Connection:
         self._read_header: memoryview | None = None
         self._read_length_bytes: int = 0
         self._read_message_type: MessageCode = UNREAD
+        # set while a read waits for the socket: the event loop watches the descriptor then,
+        # and has to be told before it is closed and given to another connection
+        self._read_waiting: asyncio.Future[None] | None = None
 
         self.id: int = self.identifier.get(self.direction, 1)
 
@@ -106,6 +109,7 @@ class Connection:
 
         if not self.io:
             return
+        self._stop_waiting_to_read()
         log.warning(lazymsg('connection.closing name={n}', n=self.name()), source=self.session())
         try:
             self.io.close()
@@ -151,51 +155,52 @@ class Connection:
         return ready
 
     async def _recv_with_progress(self, view: memoryview) -> int:
-        """One sock_recv_into which cannot lose bytes to a same-tick cancellation.
+        """Receive into the unread part of `view`, losing nothing to a cancellation.
 
-        The recv future can complete in the same event-loop batch as the caller's
-        deadline: the selector callback has already moved the bytes out of the kernel
-        and set the result when Task.cancel() finds the future done, so CancelledError
-        is raised at the await with the byte count ready and unread.  Record that
-        progress on the connection before letting the cancellation continue, so the
-        resumed read carries on behind the bytes instead of overwriting them.
-
-        Buffered bytes are taken synchronously first, as the event loop's own
-        sock_recv_into does: no await point, so no cancellation window at all, and none
-        of the Task machinery below on the hot path (measured 4.3x the bare await;
-        the direct recv_into is faster than what it replaced).
+        The caller reads under a deadline, which can expire in the same event loop pass as
+        the bytes arrive. loop.sock_recv_into takes them out of the kernel in a callback of
+        its own, before this coroutine runs again, and the cancellation then discards the
+        count of what was taken: the stream is cut in the middle of a message. So only the
+        wait goes through the event loop. The bytes are taken here, with no await between
+        taking them and the caller recording them, and a cancelled wait took none.
         """
-        assert self.io is not None, 'recv is only reached after the caller checked the socket'
-        try:
-            return self.io.recv_into(view[self._read_offset_bytes :])
-        except (BlockingIOError, InterruptedError):
-            # nothing buffered: wait for the socket through the event loop
-            return await self._recv_awaiting(view)
+        # ends with the data, an error or the caller's deadline: each turn waits for the socket
+        while True:
+            if self.io is None:
+                raise NotConnected('the TCP connection was closed while reading from it')
+            try:
+                return self.io.recv_into(view[self._read_offset_bytes :])
+            except (BlockingIOError, InterruptedError):
+                await self._readable()
 
-    async def _recv_awaiting(self, view: memoryview) -> int:
-        """The waiting half of _recv_with_progress: recv through the event loop.
-
-        The future is a named Task so a cancellation cannot take a completed byte
-        count with the frame: see _recv_with_progress.
-        """
-        assert self.io is not None, 'recv is only reached after the caller checked the socket'
-        loop = asyncio.get_event_loop()
-        recv: asyncio.Future[int] = asyncio.ensure_future(loop.sock_recv_into(self.io, view[self._read_offset_bytes :]))
+    async def _readable(self) -> None:
+        """Wait until the socket has something to read, or is closed, without reading it."""
+        assert self.io is not None, 'the caller has just tried to read from the socket'
+        assert self._read_waiting is None, 'one task reads a connection'
+        loop = asyncio.get_running_loop()
+        waiting: asyncio.Future[None] = loop.create_future()
+        loop.add_reader(self.io.fileno(), self._stop_waiting_to_read)
+        self._read_waiting = waiting
         try:
-            return await recv
-        except asyncio.CancelledError:
-            if recv.done() and not recv.cancelled() and recv.exception() is None:
-                nbytes = recv.result()
-                if nbytes > 0:
-                    self._read_offset_bytes += nbytes
-            else:
-                recv.cancel()
-            raise
+            await waiting
+        finally:
+            # not when close() came first: the descriptor may be another connection's by now
+            if self._read_waiting is waiting:
+                self._stop_waiting_to_read()
+
+    def _stop_waiting_to_read(self) -> None:
+        """End the wait of _readable, and have the event loop forget the socket."""
+        waiting, self._read_waiting = self._read_waiting, None
+        if waiting is None or self.io is None:
+            return
+        waiting.get_loop().remove_reader(self.io.fileno())
+        if not waiting.done():
+            waiting.set_result(None)
 
     async def _reader_async(self, number: int) -> memoryview:
         """Read exactly 'number' bytes from socket using zero-copy buffer (async version).
 
-        Uses asyncio.sock_recv_into() to write directly to a pre-allocated buffer,
+        Uses recv_into() to write directly to a pre-allocated buffer,
         avoiding intermediate allocations. Returns a memoryview for zero-copy
         slicing by downstream consumers.
 
@@ -210,7 +215,7 @@ class Connection:
             return memoryview(b'')
 
         # The caller reads under a deadline and cancels this coroutine when it expires.
-        # sock_recv_into has already removed whatever it read from the kernel buffer, so
+        # recv_into has already removed whatever it read from the kernel buffer, so
         # letting the frame take the partial buffer with it loses those bytes for good and
         # the next read parses the middle of a message as a header. Keep the progress on
         # the connection and resume onto it instead.
@@ -224,8 +229,7 @@ class Connection:
 
         while self._read_offset_bytes < number:
             try:
-                # asyncio handles the I/O waiting via the event loop; the helper keeps any
-                # bytes a same-tick cancellation would otherwise take with the frame
+                # nothing is awaited between the bytes being taken and being counted below
                 nbytes = await self._recv_with_progress(view)
 
                 if not nbytes:

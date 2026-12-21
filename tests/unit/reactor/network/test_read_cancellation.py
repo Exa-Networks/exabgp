@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import time
 
 import pytest
 
@@ -39,6 +40,7 @@ os.environ['exabgp_log_enable'] = 'false'
 
 from exabgp.bgp.message import Message
 from exabgp.reactor.network.connection import Connection
+from exabgp.reactor.network.error import NotConnected
 from tests.wire_reader import loopback_connection
 
 # The deadline Peer._main_loop uses.  The tests deliberately use the real number rather
@@ -262,61 +264,90 @@ def test_closing_forgets_even_when_the_socket_is_already_gone(pair: object) -> N
     assert connection._read_buffer is None, 'the half read message survived a close with no socket'
 
 
-# --- the seam inside one recv -----------------------------------------------------------
+# --- the bytes and the deadline in one event loop pass ----------------------------------
 #
-# The timing tests above split the message BETWEEN two sock_recv_into calls.  There is a
-# narrower window inside a single call: the selector callback has already moved the bytes
-# out of the kernel and set the future's result when the deadline cancels the task in the
-# same event-loop batch.  Task.cancel() finds the future done, marks the task to cancel
-# anyway, and CancelledError is raised at the await with the byte count ready and unread.
-# Wall-clock timing cannot force that interleaving reliably; driving the future by hand
-# forces it every run.
+# The timing tests above split the message BETWEEN two receives.  There is a narrower window:
+# the event loop finds the socket readable and the deadline expired in the same pass, so the
+# read is cancelled after the bytes arrived and before the reading task runs again.  A read
+# made by the event loop on our behalf (loop.sock_recv_into) has taken the bytes by then, and
+# the count of them is lost with the cancelled call.
+#
+# Nothing here is stubbed: an earlier version of this test drove a bare future in place of
+# sock_recv_into, and passed while the real call, a coroutine in a Task of its own, still
+# lost the bytes.
+
+
+def _expire_as_bytes_arrive(peer: socket.socket, data: bytes, expire: object) -> None:
+    """Have `data` arrive and `expire` run in one pass of the event loop, in that order.
+
+    The pass after this callback polls the sockets, queues what is readable, then queues
+    the timers which are due: both are there, so both run in it.
+    """
+    peer.send(data)
+    asyncio.get_running_loop().call_later(0, expire)
 
 
 def test_bytes_consumed_in_the_same_tick_as_the_cancellation_are_kept(pair: object) -> None:
-    """Completion and cancellation in one event-loop batch must not lose the bytes."""
+    """Arrival and cancellation in one event-loop pass must not lose the bytes."""
     connection, peer = pair
-    ten_bytes = KEEPALIVE[:10]
 
     async def scenario() -> bytes:
         loop = asyncio.get_running_loop()
-        handed: dict = {}
+        task = asyncio.ensure_future(connection._reader_async(Message.HEADER_LEN))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not task.done(), 'nothing was sent yet, so the read must be waiting'
 
-        def stub_recv_into(sock: object, view: object) -> object:
-            handed['view'] = view
-            handed['future'] = loop.create_future()
-            return handed['future']
+        loop.call_soon(_expire_as_bytes_arrive, peer, KEEPALIVE[:10], task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
-        loop.sock_recv_into = stub_recv_into
-        try:
-            task = asyncio.ensure_future(connection._reader_async(Message.HEADER_LEN))
-            for _ in range(100):
-                if 'future' in handed:
-                    break
-                await asyncio.sleep(0)
-            else:
-                raise AssertionError('the read never reached sock_recv_into')
-
-            # the selector callback has consumed the bytes and set the result...
-            handed['view'][: len(ten_bytes)] = ten_bytes
-            handed['future'].set_result(len(ten_bytes))
-            # ...and the deadline cancels the task before it runs again: the same batch
-            task.cancel()
-
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        finally:
-            delattr(loop, 'sock_recv_into')
-
-        assert connection._read_offset_bytes == len(ten_bytes), 'the consumed bytes were not recorded'
-
-        # the rest arrives for real; the resumed read must return the header intact
+        # the rest arrives; the resumed read must return the header intact
         peer.send(KEEPALIVE[10:])
         view = await asyncio.wait_for(connection._reader_async(Message.HEADER_LEN), timeout=1.0)
         return bytes(view)
 
     header = asyncio.run(scenario())
-    assert header == KEEPALIVE, 'the resumed read overwrote the bytes taken before the cancellation'
+    assert header == KEEPALIVE, 'the bytes which arrived as the read was cancelled were lost'
+
+
+def test_a_deadline_expiring_as_the_message_arrives_keeps_the_stream_in_step(pair: object) -> None:
+    """The same window through asyncio.timeout and a held up loop, as Peer._main_loop meets it."""
+    connection, peer = pair
+
+    def busy() -> None:
+        # any other work of the reactor which holds the loop past the deadline
+        peer.send(KEEPALIVE[:10])
+        time.sleep(0.05)
+
+    async def scenario() -> object:
+        asyncio.get_running_loop().call_later(0.02, busy)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.04):
+                await connection.reader_async()
+        peer.send(KEEPALIVE[10:])
+        return await asyncio.wait_for(connection.reader_async(), timeout=1.0)
+
+    _length, msg, _header, _body, error = asyncio.run(scenario())
+    assert error is None, f'the stream was desynchronised: {error}'
+    assert msg == KEEPALIVE_TYPE
+
+
+def test_closing_while_a_read_waits_ends_the_read_and_frees_the_descriptor(pair: object) -> None:
+    """The event loop must not go on watching a descriptor which another connection may be given."""
+    connection, _peer = pair
+
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        task = asyncio.ensure_future(connection.reader_async())
+        await asyncio.sleep(0.01)
+        descriptor = connection.io.fileno()
+        connection.close()
+        assert not loop.remove_reader(descriptor), 'the closed descriptor was still watched'
+        with pytest.raises(NotConnected):
+            await asyncio.wait_for(task, timeout=1.0)
+
+    asyncio.run(scenario())
 
 
 def test_a_recv_cancelled_while_still_pending_is_cancelled_cleanly(pair: object) -> None:
