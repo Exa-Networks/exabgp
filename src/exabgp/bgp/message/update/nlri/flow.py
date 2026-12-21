@@ -1443,15 +1443,27 @@ class Flow(NLRI):
             return self._path_identifier(negotiated) + bytes(self._encode_length(self._packed))
         return self._path_identifier(negotiated) + bytes(self._pack_from_rules())
 
-    def index(self) -> bytes:
+    def _route_key(self) -> bytes:
+        """What names this flow in the RIB, whatever its Path Identifier: the filter, as encoded."""
         if not self._packed_stale and self._packed:
-            packed = self._encode_length(self._packed)
-        else:
-            packed = self._pack_from_rules()
+            return bytes(self._encode_length(self._packed))
+        return bytes(self._pack_from_rules())
+
+    def index(self) -> bytes:
         # the path identifier is part of the route: two flows with one match and two
         # identifiers are two paths, and one must not replace the other in the RIB
         path = b'disabled' if self.addpath is PathInfo.DISABLED else bytes(self.addpath.pack_path())
-        return bytes(Family.index(self)) + path + bytes(packed)
+        return bytes(Family.index(self)) + path + self._route_key()
+
+    def prefix_index(self) -> bytes:
+        """The key the paths of one flow share: index() without the Path Identifier.
+
+        The prefix-limit and the paths-limit count by it, so a key holding the identifier
+        made every path a prefix of its own.
+        """
+        if self.addpath is PathInfo.DISABLED:
+            return self.index()
+        return bytes(Family.index(self)) + self._route_key()
 
     def _rules(self) -> str:
         string: list[str] = []
