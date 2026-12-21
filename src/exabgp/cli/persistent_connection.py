@@ -295,8 +295,10 @@ class PersistentSocketConnection:
         Returns:
             True if reconnection successful, False otherwise
         """
-        # Signal to health monitor to stop pinging during reconnection
-        self.reconnecting = True
+        # Signal to health monitor to stop pinging during reconnection. Under the lock, so a
+        # command is either written to the old connection by now, or left to _resume()
+        with self.lock:
+            self.reconnecting = True
 
         sys.stderr.write('\n')
         sys.stderr.write('⚠ Connection to ExaBGP daemon lost, attempting to reconnect...\n')
@@ -375,24 +377,7 @@ class PersistentSocketConnection:
                         sys.stdout.write(prompt)
                         sys.stdout.flush()
 
-                    # Success - resume health monitoring
-                    self.reconnecting = False
-
-                    # A reconnect runs on the reader thread. It must only resend the
-                    # bytes here and then return to _read_loop, because send_command()
-                    # waits on a queue which this same reader thread fills.
-                    with self.lock:
-                        needs_retry = self._command_needs_retry
-                        last_cmd = self._last_command
-
-                    if needs_retry and last_cmd:
-                        sys.stderr.write(f'⟳ Retrying command: {last_cmd[:50]}...\n')
-                        sys.stderr.flush()
-                        with self.lock:
-                            if self.socket is None:
-                                raise ConnectionError('reconnected socket disappeared before command retry')
-                            self.socket.sendall((last_cmd + '\n').encode('utf-8'))
-
+                    self._resume()
                     return True
 
                 except SystemExit:
@@ -418,6 +403,26 @@ class PersistentSocketConnection:
         sys.stderr.write('\n')
         sys.stderr.flush()
         return False
+
+    def _resume(self) -> None:
+        """The new connection is up: send it the command which waits for an answer, if any.
+
+        A reconnect runs on the reader thread. It must only resend the bytes here and then
+        return to _read_loop, because send_command() waits on a queue which this same
+        reader thread fills.
+        """
+        # One lock for the resend and the flag: a command typed now either waits for this
+        # one, or finds the reconnection over and is written once by its own thread.
+        with self.lock:
+            command = self._last_command
+            if self._command_needs_retry and command:
+                sys.stderr.write(f'⟳ Retrying command: {command[:50]}...\n')
+                sys.stderr.flush()
+                if self.socket is None:
+                    raise ConnectionError('reconnected socket disappeared before command retry')
+                self.socket.sendall((command + '\n').encode('utf-8'))
+            # Success - resume health monitoring
+            self.reconnecting = False
 
     def _read_loop(self) -> None:
         """Background thread: continuously read from socket"""
@@ -659,6 +664,7 @@ class PersistentSocketConnection:
         """Send user command and wait for response.
 
         Fix 3: Commands can be retried after reconnection if they were in-flight.
+        One typed during the reconnection is left for the end of it to send, so it is sent once.
         """
         # Mark command in progress to prevent ping interference
         with self.lock:
@@ -679,14 +685,9 @@ class PersistentSocketConnection:
                     break
 
             # Send command
-            try:
-                with self.lock:
-                    if self.socket is not None:
-                        self.socket.sendall((command + '\n').encode('utf-8'))
-                    else:
-                        return 'Error: Not connected'
-            except OSError as exc:
-                return f'Error: {exc}'
+            failure = self._write_command(command)
+            if failure:
+                return failure
 
             # Wait for response (with timeout)
             try:
@@ -707,6 +708,22 @@ class PersistentSocketConnection:
             with self.lock:
                 self.command_in_progress = False
                 self.pending_user_command = False
+
+    def _write_command(self, command: str) -> str:
+        """Write the command, or leave it to the reconnection under way: why it failed, or ''."""
+        with self.lock:
+            if self.reconnecting:
+                return ''
+            try:
+                if self.socket is not None:
+                    self.socket.sendall((command + '\n').encode('utf-8'))
+                    return ''
+                failure = 'Error: Not connected'
+            except OSError as exc:
+                failure = f'Error: {exc}'
+            # The user is told it failed, so a reconnect must not run it behind their back
+            self._command_needs_retry = False
+            return failure
 
     def close(self) -> None:
         """Close connection and stop threads"""

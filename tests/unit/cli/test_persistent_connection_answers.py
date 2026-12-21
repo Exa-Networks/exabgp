@@ -91,6 +91,9 @@ class ReadingQueue(Queue[str]):
         return super().get(block, NO_ANSWER_SECONDS)
 
 
+RunningThread = threading.Thread  # the fixture puts the idle one in its place
+
+
 class IdleThread(threading.Thread):
     def start(self) -> None:
         return None
@@ -170,3 +173,72 @@ def test_a_refused_command_is_not_shown_as_accepted(
     daemon.answer = lambda line: [answer]
     shown = _typed(connection, 'peer * anounce eor', capsys)
     assert shown == f'✓ Command sent\nError: {reason}\nrecorded: 0 worked, 1 failed\n'
+
+
+TEARDOWN = 'peer * teardown 6 2'
+
+
+def test_a_command_reported_as_failed_is_not_run_by_the_reconnect(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.sockets[0].closed = True  # the daemon went away, and the reader has yet to see it
+    assert connection.send_command(TEARDOWN) == 'Error: [Errno 32] Broken pipe'
+    assert connection._reconnect(max_attempts=1, retry_delay=0) is True
+    assert daemon.sockets[1].commands == []
+
+
+def test_a_command_refused_for_want_of_a_connection_is_not_run_later(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    connection.socket = None
+    assert connection.send_command(TEARDOWN) == 'Error: Not connected'
+    assert connection._reconnect(max_attempts=1, retry_delay=0) is True
+    assert daemon.sockets[1].commands == []
+
+
+def test_a_command_lost_with_the_connection_is_run_by_the_reconnect(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: []  # written, and the daemon went away before it answered
+
+    def reconnect(block: bool = True, timeout: float | None = None) -> str:
+        daemon.answer = lambda line: [b'{"torn": "down"}\ndone\n']
+        assert connection._reconnect(max_attempts=1, retry_delay=0) is True
+        return ReadingQueue.get(answers, block, timeout)
+
+    answers = connection.pending_responses
+    assert isinstance(answers, ReadingQueue)
+    with patch.object(answers, 'get', reconnect):
+        assert connection.send_command(TEARDOWN) == '{"torn": "down"}'
+    assert daemon.sockets[1].commands == [f'{TEARDOWN}\n']
+
+
+def test_a_command_typed_while_reconnecting_is_run_once(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    """The main thread sends its command while the reader waits for the new connection's pong."""
+    daemon.answer = lambda line: [b'{"torn": "down"}\ndone\n']
+    waiting = threading.Event()
+    reconnected = threading.Event()
+    answered: list[str] = []
+
+    class Answers(ReadingQueue):
+        def get(self, block: bool = True, timeout: float | None = None) -> str:
+            waiting.set()
+            assert reconnected.wait(5)
+            return super().get(block, timeout)
+
+    connection.pending_responses = Answers(daemon, connection)
+    typed = RunningThread(target=lambda: answered.append(connection.send_command(TEARDOWN)))
+
+    def reading(current: ScriptedSocket) -> None:
+        if current is not daemon.sockets[0] and not waiting.is_set():
+            typed.start()
+            assert waiting.wait(5)
+
+    daemon.reading = reading
+    assert connection._reconnect(max_attempts=1, retry_delay=0) is True
+    reconnected.set()
+    typed.join(5)
+    assert daemon.sockets[1].commands == [f'{TEARDOWN}\n']
+    assert answered == ['{"torn": "down"}']
