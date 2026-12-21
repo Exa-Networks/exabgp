@@ -473,10 +473,12 @@ class PersistentSocketConnection:
                 response = self.response_buffer[:-5]  # Remove 'done\n'
                 self.response_buffer = ''
             elif '\nerror\n' in self.response_buffer:
+                # The marker stays on what it ends: it is all which tells a refusal, and a
+                # command refused without a reason was shown as accepted without it
                 response, self.response_buffer = self.response_buffer.split('\nerror\n', 1)
+                response += '\nerror'
             elif self.response_buffer.endswith('error\n'):
-                response = self.response_buffer[:-6]  # Remove 'error\n'
-                self.response_buffer = ''
+                response, self.response_buffer = self.response_buffer, ''
             else:
                 break  # Should not reach here
 
