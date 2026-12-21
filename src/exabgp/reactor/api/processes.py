@@ -1485,8 +1485,8 @@ class Processes:
         self._ack[process_name] = False
         self._pipe_full_since.pop(process_name, None)
 
-    def _drain_queue(self, process_name: str, queue: collections.deque[bytes], stdin_fd: int, budget: int) -> int:
-        """Write at most `budget` queued lines to one helper, and report how many it took.
+    def _drain_queue(self, process_name: str, queue: collections.deque[bytes], stdin_fd: int, budget: int) -> None:
+        """Write at most `budget` queued lines to one helper.
 
         Every line popped counts against the budget, whether it reached the descriptor or
         went back on the queue: the budget bounds how long the reactor spends in here, it
@@ -1531,18 +1531,19 @@ class Processes:
             except OSError as exc:
                 self._defer_or_drop_queue(process_name, queue, data, exc)
                 break
-        return taken
 
     async def flush_write_queue(self) -> None:
         """Flush all queued writes to API processes (async mode only)
 
         Called by main loop to drain the write queue without blocking.
-        Processes up to BATCH_SIZE items then yields control to keep reactor responsive.
+        Writes up to BATCH_SIZE lines to each helper then yields control, to keep the reactor
+        responsive. The bound is for each: shared, the first helper with that many lines
+        waiting at every flush took it all, and the others were never answered.
         """
         if not self._async_mode:
             return
 
-        # Max items to process before yielding - keeps reactor responsive
+        # Max items to write to one helper before yielding - keeps reactor responsive
         BATCH_SIZE = 10
 
         # Debug: Log queue status
@@ -1551,12 +1552,7 @@ class Processes:
                 if q:
                     log.debug(lazymsg('async.queue.flushing process={pn} items={cnt}', pn=p, cnt=len(q)), 'processes')
 
-        items_processed = 0
-
         for process_name in list(self._write_queue.keys()):
-            if items_processed >= BATCH_SIZE:
-                break
-
             if process_name not in self._process:
                 # Process terminated, clear its queue
                 del self._write_queue[process_name]
@@ -1577,8 +1573,7 @@ class Processes:
                 del self._write_queue[process_name]
                 continue
 
-            # Write up to remaining batch quota
-            items_processed += self._drain_queue(process_name, queue, stdin_fd, BATCH_SIZE - items_processed)
+            self._drain_queue(process_name, queue, stdin_fd, BATCH_SIZE)
 
         # Always yield control after processing
         await asyncio.sleep(0)
