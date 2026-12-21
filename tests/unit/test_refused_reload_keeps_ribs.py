@@ -80,8 +80,7 @@ def _state(configuration: Configuration) -> dict[str, Any]:
         'neighbors': {name: id(neighbor) for name, neighbor in configuration.neighbors.items()},
         'previous': [neighbor.previous for neighbor in configuration.neighbors.values()],
         'tables': {name: _tables(neighbor) for name, neighbor in configuration.neighbors.items()},
-        # a neighbour which is not enabled has a placeholder name, and tables nobody is given
-        'ribs': {name: id(rib) for name, rib in RIB._cache.items() if rib.enabled},
+        'ribs': {name: id(rib) for name, rib in RIB._cache.items()},
         'processes': {name: dict(process) for name, process in configuration.processes.items()},
         'text': configuration.serialise(),
     }

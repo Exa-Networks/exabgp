@@ -41,13 +41,18 @@ class RIB:
         families: set[FamilyTuple],
         enabled: bool = True,
     ) -> RIB:
-        """The RIB of this name: a new one, or the tables the cache kept for it across a reload."""
+        """The RIB of this name: a new one, or the tables the cache kept for it across a reload.
+
+        A disabled RIB is a placeholder, cached by enable() under the name of its neighbor. Cached
+        here, those of the neighbors made only to be checked stayed for ever, more at each reload.
+        """
         if name not in cls._cache:
             incoming = IncomingRIB(adj_rib_in, families, enabled)
             outgoing = OutgoingRIB(adj_rib_out, families, enabled)
             outgoing.membership = incoming
             rib = cls(name, enabled, incoming, outgoing)
-            cls._cache[name] = rib
+            if enabled:
+                cls._cache[name] = rib
             return rib
 
         cached = cls._cache[name]
@@ -78,8 +83,8 @@ class RIB:
 
     def enable(self, new_name: str, adj_rib_in: bool, adj_rib_out: bool, families: set[FamilyTuple]) -> None:
         """Enable a disabled RIB with proper name and settings."""
-        # Remove our placeholder from the cache. Only ours: a deep copy carries the name of the
-        # RIB it was copied from, and the entry under that name belongs to the original
+        # Remove our entry from the cache, when we are renamed. Only ours: a deep copy carries the
+        # name of the RIB it was copied from, and the entry under that name belongs to the original
         old_name = self.name
         if self._cache.get(old_name) is self:
             del self._cache[old_name]
