@@ -477,10 +477,15 @@ class Control:
         """Poll file descriptors for readable data."""
         sleep_time = 1000  # 1 second timeout
 
+        # a client which has answers waiting is also looked at for room to take more of them
+        waiting = self._clients_behind()
         poller = select.poll()
         for io in reading:
             if io is not None:
-                poller.register(io, select.POLLIN | select.POLLPRI | select.POLLHUP | select.POLLNVAL | select.POLLERR)
+                room = select.POLLOUT if io in waiting else 0
+                poller.register(
+                    io, room | select.POLLIN | select.POLLPRI | select.POLLHUP | select.POLLNVAL | select.POLLERR
+                )
 
         ready = []
         for io, event in poller.poll(sleep_time):
@@ -496,6 +501,14 @@ class Control:
                     # stdin/server socket issue
                     sys.exit(1)
         return ready
+
+    def _clients_behind(self) -> set[int]:
+        """The clients which have been sent only part of what is for them."""
+        if self.multi_client_mode:
+            return {fd for fd, client in self.clients.items() if client.write_queue}
+        if self.client_fd and b'\n' in self._store[self._stdin]:
+            return {self.client_fd}
+        return set()
 
     def _grow(self, source: int, chunk: bytes) -> None:
         """store only grows here, so the cap is only checked here.
@@ -746,17 +759,20 @@ class Control:
         return True
 
     def _forward_lines(self, source: int, writer: Callable[[bytes], int]) -> None:
-        """Hand each complete line held for source to writer, until one is not taken."""
-        while b'\n' in self._store[source]:
-            line, _ = self._store[source].split(b'\n', 1)
-            sent = writer(line + b'\n')
-            if sent:
+        """Hand the complete lines held for source to writer, until it takes no more."""
+        while True:
+            held, taken = self._store[source], 0
+            sent = 1
+            # bounded: each turn hands over part of what is held, or is the last
+            while sent and (end := held.find(b'\n', taken) + 1):
                 # not always the whole line: a socket takes what its buffer has room for
-                self._store[source] = self._store[source][sent:]
-                continue
-            break
+                sent = writer(held[taken : min(end, taken + ANSWER_READ_SIZE)])
+                taken += sent
+            self._store[source] = held[taken:]
 
-        if self._backlog.get(source):
+            # bounded: each turn takes a read off the backlog
+            if not sent or not self._backlog[source]:
+                return
             self._grow(source, self._backlog[source].popleft())
 
     def _route_daemon_output(self) -> None:
