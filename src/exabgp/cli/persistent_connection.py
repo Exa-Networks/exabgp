@@ -148,8 +148,7 @@ class PersistentSocketConnection:
     def _connect(self) -> None:
         """Establish socket connection"""
         self.socket = sock.socket(sock.AF_UNIX, sock.SOCK_STREAM)
-        full_path = self.socket_path if self.socket_path.endswith('.sock') else self.socket_path + 'exabgp.sock'
-        self.socket.connect(full_path)
+        self.socket.connect(self.socket_path)
         self.socket.settimeout(0.5)  # Initial timeout for sync ping
 
     def _initial_ping(self) -> None:

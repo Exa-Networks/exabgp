@@ -32,6 +32,7 @@ from exabgp.application import (
     validate,
     version,
 )
+from exabgp.environment import getenv
 from exabgp.environment.config import EnvironmentValueError
 
 # what a PyInstaller one-file binary points at the libraries it unpacked, keeping the value it
@@ -130,7 +131,7 @@ def arguments() -> argparse.ArgumentParser:
         help='interactive CLI with tab completion',
         description='Interactive REPL mode with intelligent tab completion',
     )
-    sub.set_defaults(func=lambda args: cli.cmdline_interactive(args.pipename, 'exabgp', False, args))
+    sub.set_defaults(func=lambda args: cli.cmdline_interactive(args.pipename, getenv().api.socketname, False, args))
     sub.add_argument('--pipename', dest='pipename', metavar='NAME', default='exabgp', help='Name of the pipe')
     sub.add_argument('--no-color', dest='no_color', action='store_true', help='Disable colored output')
 

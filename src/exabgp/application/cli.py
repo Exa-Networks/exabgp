@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 from exabgp.application.pipe import named_pipe
 from exabgp.application.shortcuts import CommandShortcuts
-from exabgp.application.unixsocket import unix_socket
+from exabgp.application.unixsocket import socket_file, unix_socket
 from exabgp.cli.colors import Colors
 from exabgp.cli.completer import CommandCompleter
 from exabgp.cli.formatter import OutputFormatter
@@ -570,7 +570,7 @@ def cmdline_interactive(pipename: str, socketname: str, use_pipe_transport: bool
             sys.stderr.flush()
             return 1
 
-        socket_path = sockets[0]
+        socket_path = socket_file(sockets[0], socketname)
 
         # Create persistent connection with health monitoring
         # _initial_ping() raises SystemExit having said why, which goes through untouched
