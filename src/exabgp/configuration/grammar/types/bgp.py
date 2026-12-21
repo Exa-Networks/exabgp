@@ -943,7 +943,6 @@ class ExtendedCommunitiesType(Type[ExtendedCommunities]):
             '0x0002fde800000001',
             'redirect-to-nexthop',
             'redirect-to-nexthop-ietf 10.0.0.1',
-            'copy-to-nexthop-ietf 2001:db8::1',
             '[ redirect-to-nexthop-ietf 10.0.0.1 target:1:1 ]',
         ]
 
