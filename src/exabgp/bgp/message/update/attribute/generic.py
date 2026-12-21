@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 from struct import pack
 
-from exabgp.bgp.message.update.attribute.attribute import Attribute
+from exabgp.bgp.message.update.attribute.attribute import ATTR_LENGTH_MAX, Attribute, AttributeTooLong
 from exabgp.util import hexstring
 
 # ============================================================= GenericAttribute
@@ -129,6 +129,8 @@ class GenericAttribute(Attribute):
     def pack_attribute(self, negotiated: Negotiated | None = None) -> bytes:
         flag: int = self.FLAG
         length: int = len(self._packed)
+        if length > ATTR_LENGTH_MAX:
+            raise AttributeTooLong(self.ID, length)
         if length > MAX_SINGLE_OCTET_LENGTH:
             flag |= Attribute.Flag.EXTENDED_LENGTH
         len_value: bytes

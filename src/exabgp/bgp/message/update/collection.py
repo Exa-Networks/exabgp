@@ -25,7 +25,7 @@ from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.open.capability.role import RoleValue
 from exabgp.bgp.message.update.attribute import MPRNLRI, MPURNLRI, Attribute, AttributeCollection
 from exabgp.bgp.message.update.attribute.aspath import CONFED_SEQUENCE, SEQUENCE, ASPath
-from exabgp.bgp.message.update.attribute.attribute import Discard, TreatAsWithdraw
+from exabgp.bgp.message.update.attribute.attribute import AttributeTooLong, Discard, TreatAsWithdraw
 from exabgp.bgp.message.update.attribute.collection import (
     NEXT_HOP_IGNORED_ACTION,
     TREAT_AS_WITHDRAW_ACTION,
@@ -713,6 +713,15 @@ class UpdateCollection:
                 Message.CODE.UPDATE, UpdateCollection.prefix(b'') + UpdateCollection.prefix(mprnlri + attr)
             )
 
+    def _attributes_only_message(self, negotiated: Negotiated) -> Generator[bytes, None, None]:
+        """The UPDATE with no withdrawn route and no NLRI, just attributes (Empty NLRI)."""
+        try:
+            attr = self.attributes.pack_attribute(negotiated, with_default=True)
+        except AttributeTooLong:
+            log.critical(lazymsg('update.pack.error reason=attributes_too_large'), 'parser')
+            return
+        yield Message.frame(Message.CODE.UPDATE, UpdateCollection.prefix(b'') + UpdateCollection.prefix(attr))
+
     # The routes MUST have the same attributes ...
     #
     # Two things about this method which are not visible from inside it.
@@ -749,14 +758,21 @@ class UpdateCollection:
         if not has_v4 and not has_mp:
             # Attributes-only UPDATE (Empty NLRI case)
             if has_empty_nlri and self._attributes:
-                attr = self.attributes.pack_attribute(negotiated, with_default=True)
-                # Generate UPDATE with no withdrawn routes and no NLRI, just attributes
-                yield Message.frame(Message.CODE.UPDATE, UpdateCollection.prefix(b'') + UpdateCollection.prefix(attr))
+                yield from self._attributes_only_message(negotiated)
             return
 
         # Check if we only have withdraws (v4 or mp)
         only_withdraws = not v4_announces and not mp_announces
-        base_attr, mp_attr, otc = self._attribute_sets(negotiated, only_withdraws, mp_withdraws)
+        try:
+            base_attr, mp_attr, otc = self._attribute_sets(negotiated, only_withdraws, mp_withdraws)
+        except AttributeTooLong:
+            # Refused as attributes leaving no room for a route are, by the passes below. The
+            # IPv4 withdrawals carry no attribute, so they go out all the same.
+            if v4_announces or has_mp:
+                log.critical(lazymsg('update.pack.error reason=attributes_too_large'), 'parser')
+            if include_withdraw and v4_withdraws:
+                yield from self._v4_withdraw_messages(negotiated, v4_withdraws)
+            return
         attr = in_type_order(base_attr + otc) if v4_announces else base_attr
 
         # RFC 7606 5.1: "An UPDATE message MUST NOT contain more than one of the following:

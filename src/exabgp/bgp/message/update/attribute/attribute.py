@@ -21,6 +21,14 @@ from exabgp.util.cache import Cache
 
 # Attribute length encoding constants
 ATTR_LENGTH_EXTENDED_MAX: int = 0xFF  # Maximum length for non-extended encoding (255)
+ATTR_LENGTH_MAX: int = 0xFFFF  # Maximum length of an attribute, its length being two octets
+
+
+class AttributeTooLong(ValueError):
+    """An attribute given to us is longer than its length field can say, so it can not be sent."""
+
+    def __init__(self, code: int, length: int) -> None:
+        ValueError.__init__(self, f'attribute 0x{code:02x} is {length} octets long, over {ATTR_LENGTH_MAX}')
 
 
 # ==================================================================== Attribute
@@ -207,6 +215,8 @@ class Attribute:
         if flag & Attribute.Flag.OPTIONAL and not value:
             return b''
         length: int = len(value)
+        if length > ATTR_LENGTH_MAX:
+            raise AttributeTooLong(klass.ID, length)
         if length > ATTR_LENGTH_EXTENDED_MAX:
             flag |= Attribute.Flag.EXTENDED_LENGTH
         len_value: bytes
