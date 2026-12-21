@@ -33,6 +33,8 @@ API_REFRESH_TOKEN_COUNT = 2  # Refresh command requires 2 tokens (AFI and SAFI)
 API_EOR_TOKEN_COUNT = 2  # EOR command requires 2 tokens (AFI and SAFI)
 # the kinds of announce and withdraw a group applies (group._parse_routes)
 GROUPED_ROUTES = frozenset({'route', 'ipv4', 'ipv6', 'flow', 'vpls', 'attribute', 'attributes'})
+# the kinds of announce and withdraw which are not routes, applied at once inside a group too
+SENT_AS_THEY_COME = frozenset({'eor', 'route-refresh', 'operational', 'watchdog'})
 
 # ======================================================================= Parser
 #
@@ -88,6 +90,16 @@ class API:
         api_version = reactor.processes.detect_api_version(service, command)
         return command, self._answers_in_json(api_version, command)
 
+    @staticmethod
+    def _waits_for_group_end(command: str) -> bool:
+        """Whether an API 4 line with no selector, read inside a group, is held for the group to apply."""
+        words = command.lower().split(None, 2)
+        if not words or not words[0].startswith(('announce', 'withdraw')):
+            return False
+        # not a route, so not something a group can apply: held, it was answered done, never
+        # sent, and failed the group at its end
+        return len(words) < 2 or words[1] not in SENT_AS_THEY_COME
+
     def _held_by_group(
         self, reactor: Reactor, service: str, handler: Handler, peers: list[str], remaining: str, use_json: bool
     ) -> bool:
@@ -129,17 +141,11 @@ class API:
         command, use_json = self._command_and_format(reactor, service, command)
 
         # Check if we're in group mode and this is an announce/withdraw command
-        # (not group end which should be processed normally)
-        if group_cmd.is_grouping(service):
-            cmd_lower = command.strip().lower()
-            if cmd_lower.startswith(('group end', 'group start')):
-                pass  # Process normally
-            elif cmd_lower.startswith(('announce', 'withdraw')):
-                # Buffer the command for later processing
-                # For multi-line groups, we use all peers (selector was on group start)
-                peers = list(reactor.peers(service))
-                group_cmd.group_add_command(self, reactor, service, peers, command, use_json)
-                return True
+        if group_cmd.is_grouping(service) and self._waits_for_group_end(command):
+            # For multi-line groups, we use all peers (selector was on group start)
+            peers = list(reactor.peers(service))
+            group_cmd.group_add_command(self, reactor, service, peers, command, use_json)
+            return True
 
         try:
             handler, peers, remaining = dispatch_for(
@@ -168,18 +174,12 @@ class API:
         command, use_json = self._command_and_format(reactor, service, command)
 
         # Check if we're in group mode and this is an announce/withdraw command
-        # (not group end which should be processed normally)
-        if group_cmd.is_grouping(service):
-            cmd_lower = command.strip().lower()
-            if cmd_lower.startswith(('group end', 'group start')):
-                pass  # Process normally
-            elif cmd_lower.startswith(('announce', 'withdraw')):
-                # Buffer the command for later processing
-                # For multi-line groups, we use all peers (selector was on group start)
-                peers = list(reactor.peers(service))
-                group_cmd.group_add_command(self, reactor, service, peers, command, use_json)
-                await reactor.processes.flush_write_queue()
-                return True
+        if group_cmd.is_grouping(service) and self._waits_for_group_end(command):
+            # For multi-line groups, we use all peers (selector was on group start)
+            peers = list(reactor.peers(service))
+            group_cmd.group_add_command(self, reactor, service, peers, command, use_json)
+            await reactor.processes.flush_write_queue()
+            return True
 
         try:
             handler, peers, remaining = dispatch_for(

@@ -147,6 +147,53 @@ def test_what_is_not_a_route_is_not_held_by_a_group(daemon: Daemon) -> None:
     assert [str(family) for family in daemon.neighbor(FIRST).eor] == ['ipv4 unicast']
 
 
+def test_an_api_4_end_of_rib_is_not_held_by_a_group(text_daemon: Daemon) -> None:
+    """It was held, answered done, and failed the group at its end as `unknown`: it was never sent."""
+    text_daemon.establish()
+    text_daemon.negotiate(FIRST, REFRESH.ABSENT, [(AFI.ipv4, SAFI.unicast)])
+    text_daemon.send('group start')
+    text_daemon.send('announce route 10.1.0.0/24 next-hop 1.2.3.4')
+    assert text_daemon.send('announce eor ipv4 unicast') == ['done']
+    assert [str(family) for family in text_daemon.neighbor(FIRST).eor] == ['ipv4 unicast']
+    # the route is still held
+    assert text_daemon.announced(FIRST) == []
+    assert text_daemon.send('group end') == ['group processed: 1 announced, 0 withdrawn', 'done']
+
+
+def test_an_api_4_route_refresh_is_not_held_by_a_group(text_daemon: Daemon) -> None:
+    text_daemon.establish()
+    text_daemon.negotiate(FIRST, REFRESH.NORMAL, [(AFI.ipv4, SAFI.unicast)])
+    text_daemon.send('group start')
+    assert text_daemon.send('announce route-refresh ipv4 unicast') == ['done']
+    assert len(text_daemon.neighbor(FIRST).refresh) == 1
+    assert text_daemon.send('group end') == ['group ended (0 commands)', 'done']
+
+
+def test_an_api_4_operational_message_is_not_held_by_a_group(text_daemon: Daemon) -> None:
+    text_daemon.establish()
+    text_daemon.negotiate(FIRST, REFRESH.NORMAL, [(AFI.ipv4, SAFI.unicast)], operational=True)
+    text_daemon.send('group start')
+    assert text_daemon.send('announce operational asm afi ipv4 safi unicast advisory "x"') == ['done']
+    assert len(text_daemon.neighbor(FIRST).messages) == 1
+    assert text_daemon.send('group end') == ['group ended (0 commands)', 'done']
+
+
+def test_an_api_4_watchdog_is_not_held_by_a_group(text_daemon: Daemon) -> None:
+    text_daemon.send(f'neighbor {FIRST} announce route 10.1.0.0/24 next-hop 1.2.3.4 watchdog dog')
+    text_daemon.send('group start')
+    assert text_daemon.send('withdraw watchdog dog') == ['done']
+    assert text_daemon.announced(FIRST) == []
+    assert text_daemon.send('announce watchdog dog') == ['done']
+    assert text_daemon.announced(FIRST) == ['10.1.0.0/24']
+    assert text_daemon.send('group end') == ['group ended (0 commands)', 'done']
+
+
+def test_what_is_not_an_api_4_command_still_fails_the_group_at_its_end(text_daemon: Daemon) -> None:
+    text_daemon.send('group start')
+    assert text_daemon.send('announce garbage') == ['done']
+    assert text_daemon.send('group end') == ['group processed: 0 announced, 0 withdrawn, 1 errors', 'error']
+
+
 def test_api_4_inline_group(text_daemon: Daemon) -> None:
     """`group <command> ; <command>` is what `exabgp decode` writes and the reference shows, and
     was refused: only `group start` and `group end` were known with no selector before them."""
