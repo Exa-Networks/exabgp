@@ -768,39 +768,32 @@ class Reactor:
         self.listener.install_shared_minimum(list(self.configuration.neighbors.values()))
         return listening
 
-    def reload(self) -> bool:
-        """Reload the configuration and send to the peer the route which changed"""
-        log.info(lazymsg('config.reload version={v}', v=version), 'configuration')
-
-        reloaded = self.configuration.reload()
-
-        if not reloaded:
-            log.error(lazymsg('config.reload.failed'), 'configuration')
-            log.error(lazymsg('config.reload.error error={e}', e=str(self.configuration.error)), 'configuration')
-            return False
-
+    def _apply_configuration(self, *, reestablish_all: bool = False) -> None:
         for key, peer in self._peers.items():
             if key not in self.configuration.neighbors:
                 log.debug(lazymsg('peer.removing name={name}', name=peer.neighbor.name()), 'reactor')
                 peer.remove()
 
         for key, neighbor in self.configuration.neighbors.items():
-            if key in self._peers:
-                self._reload_shutdown(self._peers[key], neighbor)
-            # new peer
             if key not in self._peers:
                 log.debug(lazymsg('peer.adding name={name}', name=neighbor.name()), 'reactor')
-                peer = Peer(neighbor, self)
-                self._peers[key] = peer
-            # modified peer
-            elif self._peers[key].neighbor != neighbor:
-                log.debug(lazymsg('peer.modified key={key} action=reestablish', key=key), 'reactor')
-                self._peers[key].reestablish(neighbor)
-            # same peer but perhaps not the routes
+                self._peers[key] = Peer(neighbor, self)
             else:
-                # finding what route changed and sending the delta is not obvious
-                log.debug(lazymsg('peer.unchanged key={key} action=reconfigure', key=key), 'reactor')
-                self._peers[key].reconfigure(neighbor)
+                peer = self._peers[key]
+                was_shutdown = peer.neighbor.shutdown
+                self._reload_shutdown(peer, neighbor)
+                # Keep a disabled peer's (6, 2) teardown intact and avoid scheduling a (6, 3)
+                # teardown on a disabled peer being enabled with no active session.
+                keep_without_teardown = peer.disabled() or (
+                    was_shutdown and not neighbor.shutdown and peer.proto is None
+                )
+                if not keep_without_teardown and (reestablish_all or peer.neighbor != neighbor):
+                    log.debug(lazymsg('peer.modified key={key} action=reestablish', key=key), 'reactor')
+                    peer.reestablish(neighbor)
+                else:
+                    # finding what route changed and sending the delta is not obvious
+                    log.debug(lazymsg('peer.unchanged key={key} action=reconfigure', key=key), 'reactor')
+                    peer.reconfigure(neighbor)
             for ip in self._ips:
                 if ip.afi == neighbor.session.peer_address.afi:
                     self.listener.listen_on(
@@ -816,6 +809,19 @@ class Reactor:
                     )
 
         self._listen_for_neighbors()
+
+    def reload(self) -> bool:
+        """Reload the configuration and send to the peer the route which changed"""
+        log.info(lazymsg('config.reload version={v}', v=version), 'configuration')
+
+        reloaded = self.configuration.reload()
+
+        if not reloaded:
+            log.error(lazymsg('config.reload.failed'), 'configuration')
+            log.error(lazymsg('config.reload.error error={e}', e=str(self.configuration.error)), 'configuration')
+            return False
+
+        self._apply_configuration(reestablish_all=False)
         log.info(lazymsg('config.loaded'), 'reactor')
 
         return True
@@ -843,17 +849,11 @@ class Reactor:
 
         if reloaded is not True:
             # Configuration reload failed - do not proceed with stale/invalid config
-            error_msg = reloaded if isinstance(reloaded, str) else 'unknown error'
+            error_msg = reloaded if isinstance(reloaded, str) else str(self.configuration.error) or 'unknown error'
             log.warning(lazymsg('config.reload.failed error={e}', e=error_msg), 'reactor')
             return
 
-        for key in self._peers:
-            if key not in self.configuration.neighbors:
-                peer = self._peers[key]
-                log.debug(lazymsg('peer.removing name={name}', name=peer.neighbor.name()), 'reactor')
-                self._peers[key].remove()
-            else:
-                self._peers[key].reestablish()
+        self._apply_configuration(reestablish_all=True)
         self.processes.start(self.configuration.processes, True)
 
     # def nexthops (self, peers):
