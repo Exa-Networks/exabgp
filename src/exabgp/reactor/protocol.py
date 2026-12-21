@@ -456,7 +456,12 @@ class Protocol:
         if self.peer.capabilities_refused:
             capabilities = Capabilities()
         else:
-            capabilities = Capabilities().new(self.neighbor, self.peer._restarted, local_as=local_as)
+            try:
+                capabilities = Capabilities().new(self.neighbor, self.peer._restarted, local_as=local_as)
+            except ValueError as exc:
+                # an AS the capabilities can not carry: the peer is told, as 5.0 does,
+                # where the error unhandled would close the connection without a word
+                raise Notify(6, 0, str(exc)) from exc
         sent_open = Open.make_open(
             Version(4), local_as, self.neighbor.hold_time, self.neighbor.session.router_id, capabilities
         )
