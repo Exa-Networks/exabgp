@@ -333,12 +333,18 @@ class Peer:
         self.fsm_runner.clear()
         self._teardown = None
         self._teardown_by_operator = False
-        self.neighbor.reset_rib()
 
-        # If we are restarting, and the neighbor definition is different, update the neighbor
+        # Swap to any reloaded neighbor and apply its static-route delta before reset_rib()
+        # clears pending queues, so deleted routes leave the cached RIB without queueing
+        # withdraws for the next session or leaking across a subsequent idle reload.
         if self._neighbor:
             self.neighbor = self._neighbor
             self._neighbor = None
+            if self.neighbor.previous is not None:
+                self.neighbor.rib.outgoing.replace_reload(self.neighbor.previous.routes, self.neighbor.routes)
+                self.neighbor.previous = None
+
+        self.neighbor.reset_rib()
 
     def _peer_graceful_restart(self) -> Graceful | None:
         """The Graceful Restart capability the peer sent on the established session, if it did."""
@@ -553,18 +559,39 @@ class Peer:
         requested = set(self.neighbor.rib.outgoing.families) if family is None else {family}
         return requested - self._end_of_rib_sent
 
+    def _stage_neighbor(self, restart_neighbor: Neighbor | None) -> None:
+        """Record a reloaded Neighbor, preserving any unapplied route baseline across back-to-back reloads."""
+        if restart_neighbor is not None and self._neighbor is not None and self._neighbor.previous is not None:
+            restart_neighbor.previous = self._neighbor.previous
+        self._neighbor = restart_neighbor
+
+    def defer_neighbor(self, restart_neighbor: Neighbor) -> None:
+        """Queue a reloaded Neighbor for after the active session tears down, keeping its teardown intact."""
+        self._stage_neighbor(restart_neighbor)
+
     def reestablish(self, restart_neighbor: Neighbor | None = None) -> None:
         # we want to tear down the session and re-establish it
+        self._drop_contender()
         self._teardown = Notify(6, 3)
         self._teardown_by_operator = False
         self._restart = True
         self._restarted = True
-        self._neighbor = restart_neighbor
+        self._stage_neighbor(restart_neighbor)
         self._delay.reset()
 
-    def reconfigure(self, restart_neighbor: Neighbor | None = None, *, reset_delay: bool = False) -> None:
+    def reconfigure(
+        self,
+        restart_neighbor: Neighbor | None = None,
+        *,
+        reset_delay: bool = False,
+        restarted: bool = False,
+        cancel_pending: bool = False,
+    ) -> None:
+        if cancel_pending and self.proto is None:
+            self._cancel_session()
+            self._drop_contender()
         # we want to update the route which were in the configuration file
-        self._neighbor = restart_neighbor
+        self._stage_neighbor(restart_neighbor)
         # Update self.neighbor immediately so API processes see the new configuration
         # during RELOAD (SIGUSR1), not just during connection reset
         if restart_neighbor:
@@ -579,6 +606,8 @@ class Peer:
                 self.neighbor.rib.outgoing.replace_reload(previous, current)
                 restart_neighbor.previous = None
                 self._neighbor = None  # Prevent double-processing when peer connects
+        if restarted:
+            self._restarted = True
         if reset_delay:
             self._delay.reset()
 
@@ -602,8 +631,8 @@ class Peer:
         return self._disable is not None
 
     def has_session(self) -> bool:
-        """Whether a TCP connection or connection attempt is currently active."""
-        return self.proto is not None or (self._session_task is not None and not self._session_task.done())
+        """Whether a TCP connection is currently established or handshaking."""
+        return self.proto is not None
 
     def disable(self, notify: Notify) -> None:
         """Close the session with `notify` and do not open another until enable().
@@ -613,12 +642,21 @@ class Peer:
         """
         self._disable = notify
         self.teardown(notify)
+        if self.proto is None:
+            self._cancel_session()
+            self._drop_contender()
 
     def enable(self) -> None:
         # a disable the session has not acted on yet is withdrawn, not carried out later
-        # against the next session
+        # against the next session; if a reload deferred a modified neighbor while that
+        # session was still open, switch to a (6, 3) reestablish instead.
         if self._teardown is not None and self._teardown is self._disable:
-            self._teardown = None
+            if self.has_session() and self._neighbor is not None and self.neighbor != self._neighbor:
+                self._teardown = Notify(6, 3)
+                self._teardown_by_operator = False
+                self._restarted = True
+            else:
+                self._teardown = None
         self._disable = None
         self._delay.reset()
 
@@ -633,6 +671,9 @@ class Peer:
         if self._neighbor:
             self.neighbor = self._neighbor
             self._neighbor = None
+            if self.neighbor.previous is not None:
+                self.neighbor.rib.outgoing.replace_reload(self.neighbor.previous.routes, self.neighbor.routes)
+                self.neighbor.previous = None
 
     def socket(self) -> int:
         if self.proto:
@@ -951,6 +992,12 @@ class Peer:
 
             self.proto = proto
 
+        except asyncio.CancelledError:
+            if proto.connection is not None:
+                proto.connection.close()
+                proto.connection = None
+            raise
+
         except Stop:
             # Connection failed
             if self.proto:
@@ -1265,6 +1312,7 @@ class Peer:
         """Move the outgoing RIB to the routes of a configuration reloaded while established."""
         if self._neighbor:
             pending = self._neighbor
+            self.neighbor = pending
             previous = pending.previous.routes if pending.previous else []
             current = pending.routes
             self.neighbor.rib.outgoing.replace_reload(previous, current)
@@ -1520,6 +1568,10 @@ class Peer:
                 self._reset(f'connection received before we could fully establish one ({interruption})')
                 return
 
+    def _will_restart(self) -> bool:
+        """Read _restart afresh after an await (mypyc narrows attributes across awaits)."""
+        return self._restart
+
     async def run(self) -> None:
         """Entry point for peer - runs the peer FSM using async/await"""
         if self.reactor.processes.broken(self.neighbor):
@@ -1546,6 +1598,10 @@ class Peer:
                 await asyncio.sleep(0.1)
                 continue
 
+            if self.neighbor.session.passive and self._restart and self.proto is None:
+                await asyncio.sleep(0.1)
+                continue
+
             if self._delay.backoff():
                 await asyncio.sleep(0.1)  # Backoff delay
                 continue
@@ -1553,9 +1609,14 @@ class Peer:
             if self._restart:
                 log.debug(lazymsg('peer.connection.initializing peer={p}', p=self.id()), 'reactor')
                 await self._run_session()
-                # _reset clears restartable teardowns; a remaining request ends this task.
-                if self._teardown_asked():
+                # _reset clears restartable teardowns; a stopped or ephemeral peer ends this task,
+                # while a disabled peer whose pre-connect attempt was cancelled loops to _park().
+                if not self._will_restart() or self.neighbor.ephemeral:
                     break
+                if self._teardown_asked():
+                    if not self.disabled():
+                        break
+                    continue
                 await asyncio.sleep(0.1)  # Clean loop delay
             else:
                 break

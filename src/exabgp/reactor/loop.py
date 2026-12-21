@@ -775,33 +775,43 @@ class Reactor:
                 peer.remove()
 
         for key, neighbor in self.configuration.neighbors.items():
-            if key not in self._peers:
+            existing = self._peers.get(key)
+            if existing is None or existing.stopping():
+                if existing is not None:
+                    existing._cancel_session()
+                    existing._drop_contender()
+                    existing.stop_async_task()
                 log.debug(lazymsg('peer.adding name={name}', name=neighbor.name()), 'reactor')
                 self._peers[key] = Peer(neighbor, self)
             else:
-                peer = self._peers[key]
+                peer = existing
                 self._reload_shutdown(peer, neighbor)
                 # Keep a disabled peer's (6, 2) teardown intact; and when no session is
                 # active, swap the Neighbor directly via reconfigure() instead of leaving
                 # a stale Neighbor and a pending (6, 3) teardown for the next connection.
                 modified = peer.neighbor != neighbor
-                if not peer.disabled() and peer.has_session() and (reestablish_all or modified):
-                    event = (
-                        'peer.modified key={key} action=reestablish'
-                        if modified
-                        else 'peer.restarting key={key} action=reestablish'
-                    )
-                    log.debug(lazymsg(event, key=key), 'reactor')
-                    peer.reestablish(neighbor)
+                status = 'peer.modified' if modified else ('peer.restarting' if reestablish_all else 'peer.unchanged')
+                if peer.has_session():
+                    if peer.disabled():
+                        log.debug(lazymsg('{s} key={key} action=defer', s=status, key=key), 'reactor')
+                        peer.defer_neighbor(neighbor)
+                    elif reestablish_all or modified:
+                        log.debug(lazymsg('{s} key={key} action=reestablish', s=status, key=key), 'reactor')
+                        peer.reestablish(neighbor)
+                    else:
+                        # finding what route changed and sending the delta is not obvious
+                        log.debug(lazymsg('{s} key={key} action=reconfigure', s=status, key=key), 'reactor')
+                        peer.reconfigure(neighbor)
                 else:
-                    # finding what route changed and sending the delta is not obvious
-                    event = (
-                        'peer.modified key={key} action=reconfigure'
-                        if modified
-                        else 'peer.unchanged key={key} action=reconfigure'
+                    log.debug(lazymsg('{s} key={key} action=reconfigure', s=status, key=key), 'reactor')
+                    peer.reconfigure(
+                        neighbor,
+                        reset_delay=not peer.disabled()
+                        and not neighbor.session.passive
+                        and (reestablish_all or modified),
+                        restarted=not peer.disabled() and reestablish_all,
+                        cancel_pending=reestablish_all or modified or peer.disabled(),
                     )
-                    log.debug(lazymsg(event, key=key), 'reactor')
-                    peer.reconfigure(neighbor, reset_delay=not peer.disabled() and (reestablish_all or modified))
             for ip in self._ips:
                 if ip.afi == neighbor.session.peer_address.afi:
                     self.listener.listen_on(
@@ -842,7 +852,8 @@ class Reactor:
         reload which kept `shutdown` as it was must not undo them.  It is not part of
         Neighbor.__eq__ either: reestablishing the session would send (6, 3) first.
         """
-        if peer.neighbor.shutdown == neighbor.shutdown:
+        current = peer._neighbor if peer._neighbor is not None else peer.neighbor
+        if current.shutdown == neighbor.shutdown:
             return
         if neighbor.shutdown:
             peer.disable(Notify(6, 2, 'disabled by a configuration reload'))
