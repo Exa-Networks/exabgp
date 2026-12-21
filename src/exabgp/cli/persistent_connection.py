@@ -53,6 +53,12 @@ def _attempt_failed(exc: Exception) -> None:
     sys.stderr.flush()
 
 
+# how long a command is given to be answered, in seconds
+ANSWER_TIMEOUT = 5.0
+# the pings which tell that a command which timed out has been dealt with, see _settle()
+SETTLING_PINGS = 2
+
+
 class PersistentSocketConnection:
     """Persistent Unix socket connection with background health monitoring
 
@@ -91,7 +97,14 @@ class PersistentSocketConnection:
 
         # Response handling
         self.pending_responses: Queue[str] = Queue()
-        self.response_buffer = ''
+        self.response_buffer = ''  # the line being received
+        self.response_lines: list[str] = []  # the lines before it, of the same answer
+
+        # What the daemon has yet to answer: our own pings, and the last command, which may
+        # have timed out or been interrupted
+        self.pings_in_flight: int = 0
+        self.pongs: Queue[str] = Queue()
+        self.answer_owed: bool = False
 
         # Connect
         self._connect()
@@ -414,6 +427,9 @@ class PersistentSocketConnection:
         # One lock for the resend and the flag: a command typed now either waits for this
         # one, or finds the reconnection over and is written once by its own thread.
         with self.lock:
+            # what the old connection owed went with it
+            self.pings_in_flight = 0
+            self.answer_owed = False
             command = self._last_command
             if self._command_needs_retry and command:
                 sys.stderr.write(f'⟳ Retrying command: {command[:50]}...\n')
@@ -421,6 +437,7 @@ class PersistentSocketConnection:
                 if self.socket is None:
                     raise ConnectionError('reconnected socket disappeared before command retry')
                 self.socket.sendall((command + '\n').encode('utf-8'))
+                self.answer_owed = True
             # Success - resume health monitoring
             self.reconnecting = False
 
@@ -453,6 +470,7 @@ class PersistentSocketConnection:
                 return True
             # Reconnected successfully, reset buffer and continue
             self.response_buffer = ''
+            self.response_lines = []
             return False
 
         self.response_buffer += data.decode('utf-8')
@@ -460,71 +478,52 @@ class PersistentSocketConnection:
         return False
 
     def _dispatch_responses(self) -> None:
-        """Hand each complete response in the buffer to the user, or to the health check."""
-        # Parse complete responses (ending with 'done\n' or 'error\n')
-        # 'done' marks successful completion, 'error' marks error completion
-        completion_found = (
-            '\ndone\n' in self.response_buffer
-            or self.response_buffer.endswith('done\n')
-            or '\nerror\n' in self.response_buffer
-            or self.response_buffer.endswith('error\n')
-        )
-
-        while completion_found:
-            # Try 'done' first, then 'error'
-            if '\ndone\n' in self.response_buffer:
-                response, self.response_buffer = self.response_buffer.split('\ndone\n', 1)
-            elif self.response_buffer.endswith('done\n'):
-                response = self.response_buffer[:-5]  # Remove 'done\n'
-                self.response_buffer = ''
-            elif '\nerror\n' in self.response_buffer:
+        """Hand on each complete answer received: it ends at the first line which is a marker."""
+        *lines, self.response_buffer = self.response_buffer.split('\n')
+        for line in lines:
+            if line not in ('done', 'error'):
+                self.response_lines.append(line)
+                continue
+            if line == 'error':
                 # The marker stays on what it ends: it is all which tells a refusal, and a
                 # command refused without a reason was shown as accepted without it
-                response, self.response_buffer = self.response_buffer.split('\nerror\n', 1)
-                response += '\nerror'
-            elif self.response_buffer.endswith('error\n'):
-                response, self.response_buffer = self.response_buffer, ''
-            else:
-                break  # Should not reach here
+                self.response_lines.append(line)
+            response = '\n'.join(self.response_lines).strip()
+            self.response_lines = []
+            self._route_response(response)
 
-            response = response.strip()
+    def _route_response(self, response: str) -> None:
+        """Give an answer to the health check or to the command waiting for it."""
+        is_pong = self._is_pong(response)
+        with self.lock:
+            # The pong of our own ping can be read while a command waits, as the ping may have
+            # been sent just before it. With none in flight, it answers a `ping` the user typed.
+            ours = is_pong and self.pings_in_flight > 0
+            if ours:
+                self.pings_in_flight -= 1
+            waiting_for_user = self.pending_user_command
+            settling = self.answer_owed
 
-            # Check for next completion marker
-            completion_found = (
-                '\ndone\n' in self.response_buffer
-                or self.response_buffer.endswith('done\n')
-                or '\nerror\n' in self.response_buffer
-                or self.response_buffer.endswith('error\n')
-            )
+        if is_pong and (ours or not waiting_for_user):
+            self._handle_ping_response(response)
+            if ours and settling:
+                self.pongs.put(response)
+        else:
+            self.pending_responses.put(response)
 
-            # Determine if this is a ping response (health check)
-            # Ping responses can be in two formats:
-            # - Text: "pong <uuid> active=true"
-            # - JSON: {"pong": "<uuid>", "active": true}
-            is_ping_response = False
-            if response.startswith('pong '):
-                # Text format ping response
-                is_ping_response = True
-            elif response.startswith('{') and '"pong"' in response and '"active"' in response:
-                # JSON format ping response (check for both pong and active keys)
-                # Only a reply we can parse is claimed as a health check. Anything
-                # else goes to the user as the answer to the command they typed,
-                # which is where an unreadable reply belongs.
-                with contextlib.suppress(json.JSONDecodeError, ValueError):
-                    parsed = json.loads(response)
-                    if isinstance(parsed, dict) and 'pong' in parsed and 'active' in parsed:
-                        is_ping_response = True
-
-            # Route response based on whether we're waiting for user command
-            with self.lock:
-                waiting_for_user = self.pending_user_command
-
-            if is_ping_response and not waiting_for_user:
-                # Health check ping response - handle internally
-                self._handle_ping_response(response)
-            else:
-                # User command response (or ping response during user command - route to user)
-                self.pending_responses.put(response)
+    @staticmethod
+    def _is_pong(response: str) -> bool:
+        """Whether this answers a ping: "pong <uuid> active=true" or {"pong": "<uuid>", "active": true}."""
+        if response.startswith('pong '):
+            return True
+        if response.startswith('{') and '"pong"' in response and '"active"' in response:
+            # Only a reply we can parse is claimed as a health check. Anything
+            # else goes to the user as the answer to the command they typed,
+            # which is where an unreadable reply belongs.
+            with contextlib.suppress(json.JSONDecodeError, ValueError):
+                parsed = json.loads(response)
+                return isinstance(parsed, dict) and 'pong' in parsed and 'active' in parsed
+        return False
 
     def _lost(self, exc: Exception) -> None:
         """The connection broke under the reader: said once, and the CLI told to stop.
@@ -562,14 +561,24 @@ class PersistentSocketConnection:
             if self.command_in_progress or self.pending_user_command:
                 return
 
+            self._write_ping()
+
+    def _write_ping(self) -> bool:
+        """Write a ping, with the lock held: whether a pong can be waited for."""
+        if self.reconnecting or self.socket is None:
+            return False
+        # Include client UUID and start time to track active connection (v6 API format)
+        ping_cmd = f'session ping {self.client_uuid} {self.client_start_time}\n'
+        try:
+            self.socket.sendall(ping_cmd.encode('utf-8'))
+        except OSError:
             # A ping which cannot be written means the socket is gone. _read_loop is the
             # single place which tells the user that and reconnects, and it is about to
             # see the same broken socket, so reporting it here would only say it twice.
-            with contextlib.suppress(OSError):
-                # Include client UUID and start time to track active connection (v6 API format)
-                ping_cmd = f'session ping {self.client_uuid} {self.client_start_time}\n'
-                self.socket.sendall(ping_cmd.encode('utf-8'))
-                self.last_ping_time = time.time()
+            return False
+        self.last_ping_time = time.time()
+        self.pings_in_flight += 1
+        return True
 
     def _handle_ping_response(self, response: str) -> None:
         """Handle pong response from health check
@@ -670,12 +679,17 @@ class PersistentSocketConnection:
         with self.lock:
             self.command_in_progress = True
             self.pending_user_command = True
-            # Fix 3: Store command for potential retry (but not if this IS a retry)
-            if not is_retry:
-                self._last_command = command
-                self._command_needs_retry = True
 
         try:
+            if not self._settle():
+                return 'Error: Not sent, still waiting for the answer to the previous command'
+
+            # Fix 3: Store command for potential retry (but not if this IS a retry)
+            with self.lock:
+                if not is_retry:
+                    self._last_command = command
+                    self._command_needs_retry = True
+
             # Flush any stale responses from queue (e.g., pending ping responses)
             # This ensures we only get the response to THIS command
             while not self.pending_responses.empty():
@@ -691,23 +705,63 @@ class PersistentSocketConnection:
 
             # Wait for response (with timeout)
             try:
-                response: str = self.pending_responses.get(timeout=5.0)
-                # Fix 3: Command completed successfully, no retry needed
+                response: str = self.pending_responses.get(timeout=ANSWER_TIMEOUT)
                 with self.lock:
-                    self._command_needs_retry = False
+                    self.answer_owed = False
                 return response
             except Empty:
-                # Nothing is waiting on this command any more, so a later reconnect must
-                # not resend it: the daemon would run it a second time and the reply would
-                # be flushed as a stale response by whichever command comes next.
-                with self.lock:
-                    self._command_needs_retry = False
                 return 'Error: Timeout waiting for response'
         finally:
             # Always clear the flags when done (even on error/timeout)
             with self.lock:
                 self.command_in_progress = False
                 self.pending_user_command = False
+                # Nothing is waiting on this command any more, answered, timed out or
+                # interrupted, so a later reconnect must not resend it: the daemon would
+                # run it a second time, unasked.
+                self._command_needs_retry = False
+
+    def _settle(self) -> bool:
+        """Let the daemon be done with a command which timed out: whether the next can be sent.
+
+        Nothing in an answer says which command it is for, so a late one was taken for the
+        answer to whatever was typed next. Nor will some commands ever be answered (`session
+        ack silence`), so the answer itself can not be waited for: a pong is. The daemon answers
+        a ping as it reads it, but runs what it read before it only then. A ping sent once the
+        first pong is back is read after that, hence two.
+        """
+        deadline = time.monotonic() + ANSWER_TIMEOUT
+        for _ in range(SETTLING_PINGS):
+            with self.lock:
+                # a connection which is lost owes nothing, and writing the command says it is
+                if not self.answer_owed or not self._write_ping():
+                    return True
+            while self._pongs_awaited():
+                try:
+                    self.pongs.get(timeout=max(0.0, deadline - time.monotonic()))
+                except Empty:
+                    # a reconnection meanwhile owes no pong
+                    if self._pongs_awaited() and not self._acks_are_off():
+                        return False
+        with self.lock:
+            self.answer_owed = False
+        return True
+
+    def _acks_are_off(self) -> bool:
+        """Whether pongs come with no marker after them, as `session ack disable` has it.
+
+        The pings are then answered for all that can be known, and `session ack enable` has to
+        reach the daemon.
+        """
+        with self.lock:
+            if not any(self._is_pong(line) for line in list(self.response_lines)):
+                return False
+            self.pings_in_flight = 0
+            return True
+
+    def _pongs_awaited(self) -> bool:
+        with self.lock:
+            return self.pings_in_flight > 0
 
     def _write_command(self, command: str) -> str:
         """Write the command, or leave it to the reconnection under way: why it failed, or ''."""
@@ -717,6 +771,7 @@ class PersistentSocketConnection:
             try:
                 if self.socket is not None:
                     self.socket.sendall((command + '\n').encode('utf-8'))
+                    self.answer_owed = True
                     return ''
                 failure = 'Error: Not connected'
             except OSError as exc:

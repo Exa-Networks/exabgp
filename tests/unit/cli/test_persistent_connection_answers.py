@@ -52,9 +52,14 @@ class ScriptedSocket:
         line = data.decode()
         self.sent.append(line)
         if line.startswith('session ping'):
-            self.inbox.append(PONG)
+            # a ping is answered as it is read, before the command queued ahead of it is run
+            if self.daemon.responsive:
+                pong = PONG if self.daemon.acks else PONG.removesuffix(b'done\n')
+                self.inbox.extend([pong, *self.daemon.late])
+                self.daemon.late = []
         else:
-            self.inbox.extend(self.daemon.answer(line))
+            self.inbox.extend([*self.daemon.late, *self.daemon.answer(line)])
+            self.daemon.late = []
 
     def recv(self, size: int) -> bytes:
         self.daemon.reading(self)
@@ -68,6 +73,9 @@ class ScriptedSocket:
 class ScriptedDaemon:
     def __init__(self) -> None:
         self.sockets: list[ScriptedSocket] = []
+        self.responsive = True
+        self.acks = True
+        self.late: list[bytes] = []  # what it has yet to say about an earlier command
         self.answer: Callable[[str], list[bytes]] = lambda line: [b'done\n']
         self.reading: Callable[[ScriptedSocket], None] = lambda connection: None
 
@@ -119,6 +127,7 @@ def daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Scripted
 def connection(daemon: ScriptedDaemon) -> PersistentSocketConnection:
     made = PersistentSocketConnection('/fake/path')
     made.pending_responses = ReadingQueue(daemon, made)
+    made.pongs = ReadingQueue(daemon, made)
     return made
 
 
@@ -242,3 +251,120 @@ def test_a_command_typed_while_reconnecting_is_run_once(
     typed.join(5)
     assert daemon.sockets[1].commands == [f'{TEARDOWN}\n']
     assert answered == ['{"torn": "down"}']
+
+
+VERSION = '{"version": "6.0.0"}'
+
+
+def test_the_pong_of_a_health_check_is_not_the_answer_to_a_command(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: [f'{VERSION}\ndone\n'.encode()]
+    connection._send_ping()  # and the command is typed before the pong is read
+    assert connection.send_command('system version') == VERSION
+
+
+def test_a_ping_typed_by_the_operator_is_answered(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: [PONG]
+    connection._send_ping()
+    assert connection.send_command('ping') == '{"pong": "daemon-uuid-one", "active": true}'
+
+
+def test_a_late_answer_is_not_given_to_the_next_command(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: []
+    assert connection.send_command('rib show out') == 'Error: Timeout waiting for response'
+    daemon.late = [b'{"routes": []}\ndone\n']
+    daemon.answer = lambda line: [f'{VERSION}\ndone\n'.encode()]
+    assert connection.send_command('system version') == VERSION
+    assert connection.send_command('system version') == VERSION
+    assert daemon.sockets[0].commands == ['rib show out\n', 'system version\n', 'system version\n']
+
+
+def test_a_command_never_answered_does_not_cost_the_next_one_its_answer(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: []
+    assert connection.send_command('session ack silence') == 'Error: Timeout waiting for response'
+    daemon.answer = lambda line: [b'done\n']
+    assert connection.send_command('session ack enable') == ''
+
+
+def test_a_command_is_not_sent_to_a_daemon_still_busy_with_the_last_one(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: []
+    daemon.responsive = False
+    assert connection.send_command('rib show out') == 'Error: Timeout waiting for response'
+    answer = connection.send_command(TEARDOWN)
+    assert answer == 'Error: Not sent, still waiting for the answer to the previous command'
+    assert daemon.sockets[0].commands == ['rib show out\n']
+    # nor by a reconnection, as the operator was told it was not sent
+    daemon.responsive = True
+    assert connection._reconnect(max_attempts=1, retry_delay=0) is True
+    assert daemon.sockets[1].commands == []
+    # and the new connection owes nothing
+    daemon.answer = lambda line: [f'{VERSION}\ndone\n'.encode()]
+    assert connection.send_command('system version') == VERSION
+
+
+@pytest.mark.parametrize(
+    ('received', 'answers'),
+    [
+        ([b'error\n{"a": 1}\ndone\n'], ['error', '{"a": 1}']),
+        ([b'{"error": "no"}\nerror\ndone\n'], ['{"error": "no"}\nerror', '']),
+        ([b'{"a": 1}\ndone\nerror\n'], ['{"a": 1}', 'error']),
+        # a line which ends in a marker is not one
+        ([b'neighbor 192.0.2.1 is not done\nup\ndone\n'], ['neighbor 192.0.2.1 is not done\nup']),
+        ([b'the last error\n', b'none\ndone\n'], ['the last error\nnone']),
+        # and one can be cut anywhere
+        ([b'{"a"', b': 1}\ndo', b'ne', b'\n'], ['{"a": 1}']),
+        ([b'done', b'\n'], ['']),
+    ],
+)
+def test_answers_are_told_apart_however_they_are_read(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection, received: list[bytes], answers: list[str]
+) -> None:
+    current = daemon.sockets[0]
+    current.inbox = list(received)
+    while current.inbox:
+        connection._read_once(current)
+    assert list(connection.pending_responses.queue) == answers
+
+
+def test_the_answer_to_an_interrupted_command_is_not_given_to_the_next_one(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    daemon.answer = lambda line: []
+    interrupted = patch.object(connection.pending_responses, 'get', side_effect=KeyboardInterrupt)
+    with interrupted, pytest.raises(KeyboardInterrupt):
+        connection.send_command('rib show out')
+    daemon.late = [b'{"routes": []}\ndone\n']
+    daemon.answer = lambda line: [f'{VERSION}\ndone\n'.encode()]
+    assert connection.send_command('system version') == VERSION
+
+
+def test_the_health_checks_leave_nothing_behind(daemon: ScriptedDaemon, connection: PersistentSocketConnection) -> None:
+    for _ in range(3):
+        connection._send_ping()
+        while daemon.sockets[0].inbox:
+            connection._read_once(daemon.sockets[0])
+    assert (connection.pings_in_flight, connection.pongs.qsize(), connection.pending_responses.qsize()) == (0, 0, 0)
+
+
+def test_acknowledgements_turned_off_can_be_turned_on_again(
+    daemon: ScriptedDaemon, connection: PersistentSocketConnection
+) -> None:
+    assert connection.send_command('session ack disable') == ''
+    daemon.acks = False
+    daemon.answer = lambda line: []
+    assert connection.send_command('peer * announce eor') == 'Error: Timeout waiting for response'
+    daemon.answer = lambda line: [b'done\n']
+    assert not connection.send_command('session ack enable').startswith('Error')
+    assert daemon.sockets[0].commands[-1] == 'session ack enable\n'
+    daemon.acks = True
+    daemon.answer = lambda line: [f'{VERSION}\ndone\n'.encode()]
+    assert connection.send_command('system version') == VERSION
