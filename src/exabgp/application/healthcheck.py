@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import logging
 import logging.handlers
 import os
@@ -464,7 +465,10 @@ def check(cmd: str | None, timeout: int) -> bool:
         return True
     except Alarm:
         logger.warning('Timeout (%s) while running check command %s', timeout, cmd)
-        os.killpg(p.pid, signal.SIGKILL)
+        # The command may have ended as the alarm went off: there is then no group to kill, or,
+        # on macOS, one of which nothing is left but what we have not waited for.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, signal.SIGKILL)
         return False
 
 
