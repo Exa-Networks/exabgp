@@ -12,12 +12,12 @@ select STDOUT; $| = 1;
 
 while (1) {
     # commands are case sensitive
-    print "announce flow route {\\\\n match {\\\\n source 10.0.0.1/32;\\\\n destination 1.2.3.4/32;\\\\n }\\\\n then {\\\\n discard;\\\\n }\\\\n }\\\\n";
+    print "announce flow route { match { source 10.0.0.1/32; destination 1.2.3.4/32; } then { discard; } }\n";
     sleep 10;
-    print "announce route 192.0.2.1 next-hop 10.0.0.1";
+    print "announce route 192.0.2.1 next-hop 10.0.0.1\n";
     sleep 10;
-    print "withdraw route 192.0.2.1 next-hop 10.0.0.1";
+    print "withdraw route 192.0.2.1 next-hop 10.0.0.1\n";
     sleep 10;
-    print "withdraw flow route {\\\\n match {\\\\n source 10.0.0.1/32;\\\\n destination 1.2.3.4/32;\\\\n }\\\\n then {\\\\n discard;\\\\n }\\\\n }\\\\n";
+    print "withdraw flow route { match { source 10.0.0.1/32; destination 1.2.3.4/32; } then { discard; } }\n";
     sleep 10;
 }
