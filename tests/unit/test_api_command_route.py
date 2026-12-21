@@ -204,6 +204,32 @@ def test_helper_exit_releases_indexed_route(daemon: Daemon) -> None:
     assert daemon.reactor.configuration._route_peers == {}
 
 
+@pytest.mark.asyncio
+async def test_the_reset_of_a_respawned_helper_leaves_its_predecessor_withdrawn(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`session reset` drops what its helper has scheduled. The withdrawal of the routes of the
+    helper before it had the same name, and went with it: they stayed announced, owned by no one."""
+
+    async def no_peer_to_run() -> bool:
+        return False
+
+    reactor = daemon.reactor
+    monkeypatch.setattr(reactor, '_run_async_peers', no_peer_to_run)
+    line = 'peer * announce route 10.9.8.0/24 next-hop 1.2.3.4'
+    reactor.processes._command_queue.append((HELPER, line))
+    await reactor._pass()
+    assert daemon.announced(FIRST) == ['10.9.8.0/24']
+
+    # read in the same pass: the end of the helper, and the first lines of its successor
+    kept = 'peer * announce route 10.9.9.0/24 next-hop 1.2.3.4'
+    for command in (reactor.processes.EXITED, 'session reset', kept):
+        reactor.processes._command_queue.append((HELPER, command))
+    await reactor._pass()
+    assert daemon.announced(FIRST) == ['10.9.9.0/24']
+    assert daemon.announced(SECOND) == ['10.9.9.0/24']
+
+
 def test_peer_delete_releases_indexed_route(daemon: Daemon) -> None:
     (added,) = answer(daemon.send('peer * routes add route 10.9.2.0/24 next-hop 1.2.3.4'))
     raw_index = bytes.fromhex(added['index'])

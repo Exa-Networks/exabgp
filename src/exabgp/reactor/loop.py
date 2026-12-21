@@ -209,7 +209,9 @@ class Reactor:
                         'processes',
                     )
 
-        self.asynchronous.schedule(service, 'withdraw routes of exited helper', callback())
+        # not under the name of the service: a respawned helper has the same one, and its
+        # `session reset` would drop this with what it has scheduled itself
+        self.asynchronous.schedule(str(uuid.uuid1()), 'withdraw routes of exited helper', callback())
 
     def _prevent_spin(self) -> bool:
         second: int = int(time.time())

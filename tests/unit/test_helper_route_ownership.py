@@ -384,7 +384,10 @@ def test_the_reactor_withdraws_the_helper_routes_on_every_neighbour() -> None:
 
     reactor._withdraw_helper_routes('helper')
     scheduled = list(reactor.asynchronous._async)
-    assert [uid for uid, _ in scheduled] == ['helper']
+    assert len(scheduled) == 1
+    # under a name of its own: the respawned helper has this one, and its `session reset` drops
+    # what is scheduled under it
+    assert scheduled[0][0] != 'helper'
     with patch('exabgp.reactor.loop.log', MagicMock()):
         asyncio.run(scheduled[0][1])
 
