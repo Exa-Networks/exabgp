@@ -297,6 +297,11 @@ class ASPath(Attribute):
             parts.append(part)
         return ' '.join(parts)
 
+    def index_detail(self) -> str:
+        # An empty path has no text, as no path has none, but they are sent apart: an external
+        # peer gets our AS in place of a missing AS_PATH, and an empty one as it was written.
+        return '' if self._packed else f' empty-as-path-0x{self.ID:02x}'
+
     def json(self, compact: bool = False) -> str:
         jason = {}
         for pos, content in enumerate(self.aspath):
