@@ -68,7 +68,7 @@ if not asynchronous(sys.stdin):
 
 
 def _reader():
-    received = ''
+    received = b''
 
     while True:
         try:
@@ -90,24 +90,24 @@ def _reader():
             sys.exit(1)
 
         received += data
-        if '\n' in received:
-            line, received = received.split('\n', 1)
-            yield line + '\n'
+        if b'\n' in received:
+            line, received = received.split(b'\n', 1)
+            yield line.decode() + '\n'
         else:
             yield ''
 
 
-reader = _reader().next
+reader = _reader().__next__
 
 
 def write(
     data='',
     memory=[
-        '',
+        b'',
     ],
 ):
     left = memory.pop()
-    left += data
+    left += data.encode()
     try:
         if left:
             number = os.write(sys.stdout.fileno(), left)
