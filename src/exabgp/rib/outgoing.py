@@ -336,12 +336,18 @@ class OutgoingRIB(Cache):
 
     def _clear_watchdog(self, index: bytes) -> bool:
         """Remove `index` from every watchdog table; return True if it was held withdrawn."""
+        self._watchdog_owner.pop(index, None)
+        return self._leave_watchdogs(index)
+
+    def _leave_watchdogs(self, index: bytes, but: str = '') -> bool:
+        """Remove `index` from every watchdog but one; return True if one held it withdrawn."""
         was_withdrawn = False
-        for routes in self._watchdog.values():
+        for name, routes in self._watchdog.items():
+            if name == but:
+                continue
             routes.get('+', {}).pop(index, None)
             if routes.get('-', {}).pop(index, None) is not None:
                 was_withdrawn = True
-        self._watchdog_owner.pop(index, None)
         return was_withdrawn
 
     def replace_reload(self, previous: list[Route], new: list[Route]) -> None:
@@ -401,10 +407,8 @@ class OutgoingRIB(Cache):
         withdraw = route.attributes.withdraw()
         if watchdog:
             name = watchdog.name
-            for other_name, routes in self._watchdog.items():
-                if other_name != name:
-                    routes.get('+', {}).pop(index, None)
-                    routes.get('-', {}).pop(index, None)
+            if not owner:
+                self._leave_watchdogs(index, but=name)
             if owner:
                 self._watchdog_owner[index] = owner
             else:
@@ -415,8 +419,9 @@ class OutgoingRIB(Cache):
                 return True
             self._watchdog.setdefault(name, {}).get('-', {}).pop(index, None)
             self._watchdog[name].setdefault('+', {})[index] = route
-        else:
+        elif not owner:
             self._clear_watchdog(index)
+        # a helper which names no watchdog, or another one, says nothing of the configured route
         self.add_to_rib(route, force, owner=owner)
         return True
 

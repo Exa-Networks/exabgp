@@ -63,6 +63,16 @@ class Session:
         self.rib.replace_reload(self.neighbor.previous.routes, self.neighbor.routes)
         return self.send()
 
+    def give(self, route: str) -> set[str]:
+        assert self.configuration.partial('static', route, 'announce')
+        for parsed in self.configuration.pop_routes():
+            assert self.configuration.announce_route(list(self.configuration.neighbors), parsed, 'helper')
+        return self.send()
+
+    def dies(self) -> set[str]:
+        self.rib.withdraw_owner('helper', self.neighbor.routes)
+        return self.send()
+
     def announce(self, watchdog: str = 'dog') -> set[str]:
         self.rib.announce_watchdog(watchdog)
         return self.send()
@@ -102,3 +112,11 @@ def test_the_watchdog_a_route_no_longer_names_has_no_say_in_it(after: str) -> No
     session = Session(DOG)
     assert session.reload(after) == {PREFIX}
     assert session.withdraw() == {PREFIX}
+
+
+@pytest.mark.parametrize('given', [PLAIN])
+def test_a_helper_does_not_take_a_configured_route_off_its_watchdog(given: str) -> None:
+    session = Session(HELD)
+    assert session.give(given) == {PREFIX}
+    assert session.dies() == set()
+    assert session.announce() == {PREFIX}
