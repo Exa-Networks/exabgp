@@ -22,6 +22,7 @@ from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.open.asn import ASN
 from exabgp.bgp.message.update.attribute import Attribute
 from exabgp.bgp.message.update.attribute.community.extended import RouteTarget
+from exabgp.bgp.message.update.attribute.community.extended.community import ExtendedCommunityBase
 from exabgp.bgp.message.update.nlri.nlri import NLRI
 from exabgp.protocol.family import AFI, SAFI, Family
 
@@ -90,14 +91,24 @@ class RTCBase(NLRI):
         return ASN(unpack('!L', self._packed[1:5])[0])
 
     @property
-    def rt(self) -> RouteTarget | None:
-        """RouteTarget - lazily unpacked from wire bytes on access."""
-        from typing import cast
+    def rt(self) -> ExtendedCommunityBase | None:
+        """The route target, lazily unpacked from wire bytes on access.
 
+        It is of the class its type names, which a peer chooses: not always a RouteTarget, and
+        saying it was one made a mypyc build raise TypeError on any other.
+        """
         if self.prefix_length != RTC_PREFIX_MAX_BITS:
             return None
-        # unpack_attribute dispatches on the type, whose flags do not change the subclass
-        return cast(RouteTarget, RouteTarget.unpack_attribute(self._packed[5:13], None))
+        packed = self._packed[RTC_ROUTE_TARGET_OFFSET:]
+        try:
+            # unpack_attribute dispatches on the type, whose flags do not change the subclass
+            return RouteTarget.unpack_attribute(packed, None)
+        except Notify:
+            # RFC 4684 4 makes this a prefix, matched bit by bit: any eight octets are one. Read
+            # as the community their type names they can be refused (a traffic-rate of NaN), and
+            # this runs when the route is rendered, too late to answer the peer. They are kept
+            # as octets, like those of a type we do not know.
+            return RouteTarget(packed)
 
     @classmethod
     def make_rtc(
