@@ -8,9 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from exabgp.bgp.message import Notify
 from exabgp.bgp.timer import SendTimer
-from exabgp.reactor.network.error import NetworkError
 
 if TYPE_CHECKING:
     from exabgp.reactor.protocol import Protocol
@@ -39,13 +37,12 @@ class KA:
             True if a keepalive was sent, False otherwise.
 
         Raises:
-            Notify: If there was a network error sending the keepalive.
+            NetworkError: If the connection was lost, as any other message we send.
         """
         if not self.send_timer.need_ka():
             return False
 
-        try:
-            await self._proto.new_keepalive()
-            return True
-        except NetworkError:
-            raise Notify(4, 0, 'problem with network while trying to send keepalive') from None
+        # not turned into a Hold Timer Expired: there is nobody left to send it to, and RFC
+        # 4724 4.2 keeps the routes of a peer whose connection was lost, not of one notified
+        await self._proto.new_keepalive()
+        return True
