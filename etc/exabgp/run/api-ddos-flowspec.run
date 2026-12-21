@@ -114,7 +114,7 @@ def validate_protocol(proto: str) -> str | None:
 
     Returns an error message string on failure, or None on success.
     """
-    if proto.lower() not in KNOWN_PROTOCOLS:
+    if not isinstance(proto, str) or proto.lower() not in KNOWN_PROTOCOLS:
         return (
             f"unknown protocol: {proto!r} "
             f"(expected one of: {', '.join(sorted(KNOWN_PROTOCOLS))})"
@@ -131,7 +131,7 @@ def validate_port(port_value: object, field_name: str = "port") -> tuple[int | N
         return None, None
     try:
         port_int = int(port_value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None, f"{field_name} must be an integer: {port_value!r}"
     if port_int < 1 or port_int > 65535:
         return None, f"{field_name} must be between 1 and 65535, got {port_int}"
@@ -252,18 +252,27 @@ class WebhookHandler(BaseHTTPRequestHandler):
                 self._respond(401, {"error": "invalid or missing API key"})
                 return
 
-        content_length = int(self.headers.get("Content-Length", 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            content_length = -1
+        if content_length < 0:
+            self._respond(400, {"error": "invalid Content-Length"})
+            return
         if content_length == 0:
             self._respond(400, {"error": "empty body"})
             return
 
         try:
             body = json.loads(self.rfile.read(content_length))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             self._respond(400, {"error": "invalid JSON"})
             return
+        if not isinstance(body, dict):
+            self._respond(400, {"error": "the body must be a JSON object"})
+            return
 
-        action = body.get("action", "").lower()
+        action = str(body.get("action", "")).lower()
         src = body.get("source", "")
         dst = body.get("destination", "")
         proto = body.get("protocol", "")

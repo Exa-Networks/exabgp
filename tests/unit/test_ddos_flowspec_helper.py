@@ -31,7 +31,7 @@ PROTOCOLS = [
     *('ipip', 'igmp', 'egp', 'pim', 'vrrp', 'l2tp', 'ipv6-icmp'),
 ]
 
-Post = Callable[[Any], tuple[list[int], str]]
+Post = Callable[..., tuple[list[int], str]]
 
 
 @pytest.fixture
@@ -50,10 +50,10 @@ def helper(monkeypatch: pytest.MonkeyPatch) -> Any:
 def post(helper: Any, monkeypatch: pytest.MonkeyPatch) -> Post:
     """Post a body: the status codes answered, and what was written for ExaBGP."""
 
-    def send(body: Any) -> tuple[list[int], str]:
-        raw = json.dumps(body).encode()
+    def send(body: Any, length: str | None = None) -> tuple[list[int], str]:
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
         handler = helper.WebhookHandler.__new__(helper.WebhookHandler)
-        handler.headers = {'Content-Length': str(len(raw))}
+        handler.headers = {'Content-Length': str(len(raw)) if length is None else length}
         handler.rfile = io.BytesIO(raw)
         codes: list[int] = []
         handler._respond = lambda code, answer: codes.append(code)
@@ -116,3 +116,36 @@ def test_a_protocol_taken_by_the_webhook_is_one_exabgp_takes(post: Post, protoco
 def test_a_protocol_exabgp_has_no_name_for_is_sent_as_its_number(post: Post, protocol: str, number: int) -> None:
     _, written = post({'action': 'mitigate', 'destination': '192.0.2.0/24', 'protocol': protocol})
     assert f'protocol {number};' in written
+
+
+VALID = {'action': 'mitigate', 'source': '192.0.2.0/24'}
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        [],
+        [VALID],
+        'mitigate',
+        3,
+        None,
+        b'[' * 200_000,
+        {**VALID, 'action': None},
+        {**VALID, 'action': ['mitigate']},
+        {**VALID, 'protocol': 6},
+        {**VALID, 'protocol': ['udp']},
+        {**VALID, 'port': [53]},
+        b'{"action": "mitigate", "source": "192.0.2.0/24", "port": 1e999}',
+        {**VALID, 'source': 5},
+        {**VALID, 'source': ['192.0.2.0/24']},
+        {**VALID, 'source': {'prefix': '192.0.2.0/24'}},
+    ],
+    ids=lambda body: repr(body)[:60],
+)
+def test_a_body_of_another_shape_is_answered(post: Post, body: Any) -> None:
+    assert post(body) == ([400], '')
+
+
+@pytest.mark.parametrize('length', ['', 'ten', '-1', '1e3'])
+def test_a_length_which_is_not_one_is_answered(post: Post, length: str) -> None:
+    assert post(VALID, length=length) == ([400], '')
