@@ -205,6 +205,12 @@ class Processes:
     # faster than the reactor applies grew the queue until the daemon ran out of memory.
     # One read can still add the lines of up to its 16384 octets past the cap.
     MAX_QUEUED_COMMANDS: ClassVar[int] = 10 * MAX_COMMANDS_PER_PASS
+    # What one read of a helper takes at most
+    READ_OCTETS: ClassVar[int] = 16384
+    # The further reads of a helper which exited, to take what it left in its pipe. This is
+    # 1 MiB, more than any pipe we make holds (Linux gives 16 pages, of 64 KiB at the largest):
+    # what is read past it was written by a child of the helper, which may never stop.
+    MAX_READS_AFTER_EXIT: ClassVar[int] = 64
     WRITE_QUEUE_LOW_WATER: ClassVar[int] = 100  # Resume writes when queue drops below this
     # A helper whose pipe stays full this long, with only answers waiting behind it, is not
     # reading its answers. A helper which reads, even one which writes many commands
@@ -913,39 +919,28 @@ class Processes:
             return
 
         try:
-            proc = self._process[process_name]
-            poll = proc.poll()
+            exited = self._process[process_name].poll() is not None
 
             # Read available data (non-blocking) - use os.read() directly on FD
             # to avoid blocking even with O_NONBLOCK set on the descriptor
             # Note: We read in larger chunks for efficiency, and received_async() hands
             # every complete command to the same reactor pass
             fd = self._get_stdout(process_name).fileno()
-            raw_data = os.read(fd, 16384)
-            buf = self._decoded(process_name, raw_data)
+            raw_data = os.read(fd, self.READ_OCTETS)
 
-            if not raw_data and poll is not None:
+            if exited and not raw_data:
                 # Process exited - EOF received
                 # CRITICAL: Remove reader BEFORE calling _handle_problem to avoid race
                 self._remove_reader(fd, process_name, 'exited')
                 self._handle_problem(process_name)
                 return
 
-            # Buffer incomplete lines
-            raw = self._buffer.get(process_name, '') + buf
-            if '\n' not in raw and len(raw) > self.MAX_COMMAND_SIZE:
-                log.error(
-                    lazymsg('api.command.oversized process={pn} size={size}', pn=process_name, size=len(raw)),
-                    'processes',
-                )
-                self._buffer.pop(process_name, None)
+            if not self._queue_read(process_name, raw_data):
                 self._handle_problem(process_name)
                 return
 
-            self._buffer[process_name] = self._queue_lines(process_name, raw)
-
             # Check if process exited
-            if poll is not None:
+            if exited and self._drain_exited(process_name, fd):
                 # CRITICAL: Remove reader BEFORE calling _handle_problem to avoid race
                 self._remove_reader(fd, process_name, 'exited')
                 self._handle_problem(process_name)
@@ -968,6 +963,39 @@ class Processes:
 
             log.debug(lazymsg('async.reader.exception process={p} error={e}', p=process_name, e=exc), 'processes')
             self._handle_problem(process_name)
+
+    def _queue_read(self, process_name: str, raw_data: bytes) -> bool:
+        """Queue the lines one read completes, and keep the rest: False for a line past the size limit."""
+        raw = self._buffer.get(process_name, '') + self._decoded(process_name, raw_data)
+        if '\n' not in raw and len(raw) > self.MAX_COMMAND_SIZE:
+            log.error(
+                lazymsg('api.command.oversized process={pn} size={size}', pn=process_name, size=len(raw)),
+                'processes',
+            )
+            self._buffer.pop(process_name, None)
+            return False
+        self._buffer[process_name] = self._queue_lines(process_name, raw)
+        return True
+
+    def _drain_exited(self, process_name: str, fd: int) -> bool:
+        """Read what a helper left in its pipe when it exited: False when the queue filled first.
+
+        One read does not empty a pipe, and letting go of it then lost every command after
+        the first 16384 octets of a helper which writes its routes and ends. With the queue
+        full the caller pauses the helper as it does a running one, and its exit is acted on
+        once the rest has been read.
+        """
+        for _ in range(self.MAX_READS_AFTER_EXIT):
+            if len(self._command_queue) >= self.MAX_QUEUED_COMMANDS:
+                return False
+            try:
+                raw_data = os.read(fd, self.READ_OCTETS)
+            except BlockingIOError:
+                # empty, and not at its end: a child of the helper still holds it open
+                return True
+            if not raw_data or not self._queue_read(process_name, raw_data):
+                return True
+        return True
 
     def _queue_lines(self, process_name: str, raw: str) -> str:
         """Queue each complete line of `raw` as a command: what is left of the last line.
