@@ -216,6 +216,11 @@ class Processes:
     # reading its answers. A helper which reads, even one which writes many commands
     # before reading their answers, empties the pipe well within this time.
     UNREAD_ANSWERS_SECONDS: ClassVar[float] = 10.0
+    # What stopping waits, for all the helpers together, to have them told. A helper which
+    # reads takes it at once; one which does not must not be what holds a stop back.
+    SHUTDOWN_WRITE_SECONDS: ClassVar[float] = 0.5
+    # The lines written to one helper before the time spent is looked at again
+    SHUTDOWN_WRITE_LINES: ClassVar[int] = 100
     # '0b111111111111111111000000' (around a minute, 63 seconds)
 
     _dispatch: ClassVar[dict[MessageCode, Any]] = _DISPATCH
@@ -410,6 +415,44 @@ class Processes:
                 lazymsg('process.terminate.failed process={p} error={e}', p=process_name, e=errstr(exc)), 'processes'
             )
 
+    def _queued_descriptors(self) -> dict[int, str]:
+        """The stdin of each helper with a line still to be written, and the name of the helper."""
+        waiting: dict[int, str] = {}
+        for name, queue in self._write_queue.items():
+            if not queue or name not in self._process:
+                continue
+            try:
+                waiting[self._get_stdin(name).fileno()] = name
+            except ValueError as exc:
+                # closed: there is nobody to tell
+                log.debug(lazymsg('process.shutdown.unsent process={p} error={e}', p=name, e=errstr(exc)), 'processes')
+        return waiting
+
+    def _write_before_stopping(self) -> None:
+        """Write what is queued for the helpers, the shutdown message last, for a short while.
+
+        On the event loop write() only queues, and the reactor which flushes the queue does
+        not run again once it is stopping: the helpers were stopped untold. Every pipe is
+        waited on together, so a helper which does not read costs the others nothing.
+        """
+        if not self._async_mode:
+            return
+        deadline = time.monotonic() + self.SHUTDOWN_WRITE_SECONDS
+        # bounded by the deadline: a turn waits no longer than what is left of it
+        while (left := deadline - time.monotonic()) > 0:
+            waiting = self._queued_descriptors()
+            if not waiting:
+                return
+            poller = select.poll()
+            for fd in waiting:
+                poller.register(fd, select.POLLOUT)
+            # a pipe whose reader is gone is reported too: writing to it drops its queue
+            for fd, _ in poller.poll(left * 1000):
+                name = waiting[fd]
+                self._drain_queue(name, self._write_queue[name], fd, self.SHUTDOWN_WRITE_LINES)
+        for name in self._queued_descriptors().values():
+            log.debug(lazymsg('process.shutdown.unsent process={p} error=not reading', p=name), 'processes')
+
     def terminate(self) -> None:
         for process in list(self._process):
             if not self.silence:
@@ -423,6 +466,7 @@ class Processes:
                         lazymsg('process.shutdown.unsent process={p} error={e}', p=process, e=errstr(exc)),
                         'processes',
                     )
+        self._write_before_stopping()
         self.silence = True
         # waiting a little to make sure IO is flushed to the pipes
         # we are using unbuffered IO but still ..
