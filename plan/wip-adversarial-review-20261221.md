@@ -210,14 +210,14 @@ configuration or API command, JSON or text output, bytes on the wire, a default,
 - (V8) told, not asked: `routes remove index` (6.0 only) takes the index of any route `routes list` shows, not only those given by `routes add`.
 - (V9) told, not asked: a helper respawned is no longer given the answers to the commands its predecessor left, nor their `session ack` and `session sync`.
 - (K1) DONE ON THE BRANCH, to confirm: a KEEPALIVE which finds the connection lost no longer tells the helpers of a NOTIFICATION sent, says `closing connection` in the `down` event, and keeps the routes of a Graceful Restart peer. An UPDATE which found it already did. 5.x has the same defect, so this differs from it. Commit "fix: treat a connection lost while sending a KEEPALIVE as a lost connection". Recommend keeping.
-- (V11) told, not asked: routes leave without waiting for the peer between two batches of 25: some 14,500 messages a second to a quiet peer, for 250 before. `rate-limit` paces as before.
+- (V11) DONE ON THE BRANCH, to confirm: routes leave without waiting for the peer between two batches of 25: some 14,500 messages a second to a quiet peer, for 250 before. `rate-limit` paces as before.
 - (V12) told, not asked: every way out of the daemon now sends the Cease, tells and stops the helpers and removes the pid file, as in 5.x.
 - (V13) told, not asked: healthcheck with several neighbors writes another command text, does not wait for acknowledgements when it exits, and with one neighbor is unchanged.
 - (V14) told, not asked: the CLI socket helper gives the daemon the commands of one client at a time, can send its own `session ping text`, reports on stderr, and ends when the daemon does. `exabgp cli` follows `exabgp_api_socketname` and `exabgp_api_socketpath`.
 - (K2) DONE ON THE BRANCH, to confirm: with `adj-rib-out false`, routes queued before a reload are sent after it. 5.0 drops them. Commit "fix: do not empty a session's RIB on a reload when its adj-rib was off already". Recommend keeping.
 - (V15) told, not asked: a peer of a range which connects again is also sent the routes the API gave the range while it was away.
 - (V16) told, not asked: a flow route announced again in the UPDATE of its unicast route is no longer told to the API as withdrawn, nor a withdrawn one told twice. 5.0 has no flow validation.
-- (V17) told, not asked: the CLI helpers exit 1 when the daemon is gone, and the pipe helper when it can not open its pipe.
+- (V17) DONE ON THE BRANCH, to confirm: the CLI helpers exit 1 when the daemon is gone, and the pipe helper when it can not open its pipe.
 - (V18) told, not asked: with `exabgp.bgp.passive`, up to 0.1s passes between a connection and our OPEN, as with `passive true`.
 - (V19) told, not asked: the exit codes of main are unchanged by V12. 5.x returned 0 for those exits.
 
@@ -231,9 +231,10 @@ configuration or API command, JSON or text output, bytes on the wire, a default,
 ## Verification notes
 
 - `test_everything` refuses to start without the loopback aliases 127.0.0.2 and 127.0.0.4 (sudo). Each stage was run by its own command instead.
-- 2026-12-22, last commit which changes code or packaging (bd58b52b6): static checks and the encoding, decoding, API and
-  CLI suites pass, plain and compiled. Unit and fuzz tests pass plain, with `-O` and compiled, but for the two tests which
-  need 127.0.0.4. The configuration tools and the comparisons with 5.x ran on 33de5cc44, before rows 102 to 104.
+- 2026-12-22: static checks, unit and fuzz tests plain, compiled and with `-O` on 5f7be871c. The encoding, decoding, API and
+  CLI suites, plain and compiled, on b431acaf0, the configuration tools and the comparisons with 5.x on 3349c3c6a: only
+  tests and this file changed after bd58b52b6. All pass, but for the two tests which need 127.0.0.4.
+- Row 103 is on `main` too: a full mypyc build of 95478bafa keeps running after a SIGTERM 4 times in 1200.
 - Compiled, tests which replace a method are skipped, by `needs_replaceable_methods()` for those of the review.
 - `qa/bin/functional` stops every process with `sbin/exabgp` in its command line, ours or not: nothing else may run then.
 - ~~Three test files were left in the main checkout by an agent.~~ Deleted on 2026-12-21, with the agreement of Thomas.
