@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 
 from exabgp.bgp.message.notification import Notify
 from exabgp.bgp.message.update.attribute.bgpls.link.adjacencysid import SID_LABEL_MASK, decode_sids
-from exabgp.bgp.message.update.attribute.bgpls.linkstate import BaseLS, FlagLS, LinkState
+from exabgp.bgp.message.update.attribute.bgpls.linkstate import FlagLS, LinkState
 from exabgp.protocol.ip import IPv4
 from exabgp.protocol.iso import ISO
 from exabgp.util.intvalue import json_number
@@ -63,6 +63,12 @@ class LanAdjacencySid(FlagLS):
         """Return the parsed SR adjacency LAN SIDs."""
         return self._sr_adj_lan_sids
 
+    @property
+    def content(self) -> dict[str, Any]:
+        """What the merge groups: the SID of this TLV whole, and not the flags of it alone."""
+        assert len(self._sr_adj_lan_sids) == 1, 'a TLV is one LAN Adjacency SID'
+        return self._sr_adj_lan_sids[0]
+
     def __repr__(self) -> str:
         return f'sr-adj-lan-sids: {self.sr_adj_lan_sids}'
 
@@ -85,8 +91,8 @@ class LanAdjacencySid(FlagLS):
             parsed['system-id'] = ISO.unpack_sysid(data[4:10])
             sid_data = data[4 + ISIS_NEIGHBOR_SIZE :]
         sids, raw = decode_sids(sid_data, flags)
-        # one SID per TLV in RFC 9085, so the last of several is the one reported, as before
-        parsed['sid'] = sids[-1] if sids else 0
+        # RFC 9085 has one SID per TLV; the list is what 5.x gives the helpers
+        parsed['sids'] = sids
         parsed['undecoded'] = list(raw)
         return cls(data, [parsed])
 
@@ -143,7 +149,7 @@ class LanAdjacencySid(FlagLS):
                 'flags': flags,
                 'weight': weight,
                 'system-id': sysid_hex,
-                'sid': sid,
+                'sids': [sid],
                 'undecoded': [],
             }
         ]
@@ -152,9 +158,5 @@ class LanAdjacencySid(FlagLS):
     def json(self, compact: bool = False) -> str:
         return f'"sr-adj-lan-sids": {json.dumps(self.sr_adj_lan_sids, default=json_number)}'
 
-    def merge(self, other: BaseLS) -> None:
-        if isinstance(other, LanAdjacencySid):
-            self._sr_adj_lan_sids.extend(other.sr_adj_lan_sids)
 
-
-LinkState.register_lsid(tlv=1100, json_key='sr-adj-lan', repr_name='LAN Adjacency SID')(LanAdjacencySid)
+LinkState.register_lsid(tlv=1100, json_key='sr-adj-lan-sids', repr_name='LAN Adjacency SID')(LanAdjacencySid)

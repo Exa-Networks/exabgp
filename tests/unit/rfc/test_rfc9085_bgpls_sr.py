@@ -91,7 +91,7 @@ def test_an_ospf_lan_adjacency_reads_a_four_octet_neighbor_and_its_label() -> No
     parsed = lan_adjacency(OSPF_V | OSPF_L, OSPF_NEIGHBOR, pack('!I', LABEL)[1:])
 
     assert parsed['neighbor-id'] == '192.0.2.1'
-    assert parsed['sid'] == LABEL
+    assert parsed['sids'] == [LABEL]
     assert parsed['undecoded'] == []
 
 
@@ -99,7 +99,7 @@ def test_an_isis_lan_adjacency_keeps_its_system_id_and_index() -> None:
     parsed = lan_adjacency(0, ISIS_SYSTEM_ID, pack('!I', INDEX))
 
     assert parsed['system-id'] == '010203040506'
-    assert parsed['sid'] == INDEX
+    assert parsed['sids'] == [INDEX]
 
 
 # ---------------------------------------------------------- a label is the twenty rightmost bits
@@ -108,7 +108,7 @@ def test_an_isis_lan_adjacency_keeps_its_system_id_and_index() -> None:
 def test_the_four_leftmost_bits_of_an_adjacency_label_are_not_part_of_it() -> None:
     """2.1.1: "the 20 rightmost bits represent a label".  f03e81 was reported as 15744641."""
     assert adjacency(ISIS_V | ISIS_L, LABEL_WITH_HIGH_NIBBLE).sids == [LABEL]
-    assert lan_adjacency(ISIS_V | ISIS_L, ISIS_SYSTEM_ID, LABEL_WITH_HIGH_NIBBLE)['sid'] == LABEL
+    assert lan_adjacency(ISIS_V | ISIS_L, ISIS_SYSTEM_ID, LABEL_WITH_HIGH_NIBBLE)['sids'] == [LABEL]
 
 
 def test_the_four_leftmost_bits_of_a_prefix_label_are_not_part_of_it() -> None:
@@ -124,7 +124,7 @@ def test_an_adjacency_label_we_build_is_the_twenty_rightmost_bits() -> None:
     assert built.sids == [LABEL]
 
     lan = LanAdjacencySid.make_adjacencysidlan(flags=flags, weight=10, system_id='010203040506', sid=LABEL)
-    assert LanAdjacencySid.unpack_bgpls(lan._packed).sr_adj_lan_sids[0]['sid'] == LABEL
+    assert LanAdjacencySid.unpack_bgpls(lan._packed).sr_adj_lan_sids[0]['sids'] == [LABEL]
 
 
 # ---------------------------------------------------------- the flags of the IGP which sent them
