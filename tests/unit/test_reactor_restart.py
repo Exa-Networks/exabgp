@@ -27,6 +27,7 @@ from exabgp.reactor.network.outgoing import Outgoing
 from exabgp.reactor.peer import Peer
 from exabgp.reactor.protocol import Protocol
 from exabgp.rib import RIB
+from tests.negotiation import needs_replaceable_methods
 
 
 def _free_ports(count: int) -> list[int]:
@@ -421,6 +422,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_reload_and_restart_cancel_inflight_connect_and_reset_delay(self) -> None:
         """Cancelling an in-flight _connect() closes its socket and keeps backoff reset."""
+        needs_replaceable_methods()
         initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
         reactor, config_path, _ = self._build_reactor(initial)
         (key,) = reactor.configuration.neighbors.keys()
@@ -467,6 +469,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_disable_during_inflight_connect_cancels_and_parks_peer_run(self) -> None:
         """Disabling mid-_connect() cancels the attempt, closes the socket, and keeps Peer.run() alive."""
+        needs_replaceable_methods()
         initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
         reactor, _, _ = self._build_reactor(initial)
         (key,) = reactor.configuration.neighbors.keys()
@@ -873,6 +876,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_teardown_then_modified_reload_during_connect_keeps_peer_alive(self) -> None:
         """Restartable teardown + modified reload mid-_connect() must not exit Peer.run() or drop the peer."""
+        needs_replaceable_methods()
         initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
         reactor, config_path, _ = self._build_reactor(initial)
         (key,) = reactor.configuration.neighbors.keys()
@@ -1089,6 +1093,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_unchanged_reload_during_connect_rebinds_proto_and_preserves_auto_discovery(self) -> None:
         """An unchanged reload mid-_connect() rebinds proto.neighbor/negotiated and keeps auto-discovered address."""
+        needs_replaceable_methods()
         auto_cfg = (
             'neighbor 127.0.0.2 {\n'
             '    router-id 127.0.0.1;\n'
@@ -1160,6 +1165,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_ephemeral_peer_superseded_stays_running_until_proto_clears(self) -> None:
         """An ephemeral peer whose session is superseded must keep running until its adopted proto clears."""
+        needs_replaceable_methods()
         initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
         reactor, _, _ = self._build_reactor(initial)
         (key,) = reactor.configuration.neighbors.keys()
@@ -1444,6 +1450,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_establish_preserves_restarted_flag_when_teardown_armed_during_handshake(self) -> None:
         """_establish() must not clear _restarted when _teardown is already armed."""
+        needs_replaceable_methods()
         initial = _neighbor_block('127.0.0.2', hold_time=180, passive=False)
         reactor, _, _ = self._build_reactor(initial)
         (key,) = reactor.configuration.neighbors.keys()
@@ -1665,6 +1672,7 @@ class TestReactorRestart(unittest.TestCase):
 
     def test_main_loop_refreshes_ctx_neighbor_after_live_reload_during_read(self) -> None:
         """_main_loop refreshes ctx.neighbor after _read_message_or_none() when reconfigure() runs mid-read."""
+        needs_replaceable_methods()
         cfg = _neighbor_block('127.0.0.2', hold_time=180, static_prefix='10.0.1.0/24')
         reactor, config_path, _ = self._build_reactor(cfg)
         (key,) = reactor.configuration.neighbors.keys()

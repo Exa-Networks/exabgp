@@ -9,7 +9,6 @@ routes asked for.
 from __future__ import annotations
 
 import random
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +17,7 @@ from exabgp.bgp.message.open.capability.role import RoleValue
 from exabgp.bgp.message.update.attribute.otc import OTC
 from exabgp.rib.outgoing import OutgoingRIB
 from exabgp.rib.route import Route
+from tests import negotiation
 from tests.rib_model import IPV4, IPV6, Key, Link, ModelPeer, Operation, make_route, play, value_of
 
 SEQUENCES = 200
@@ -48,16 +48,15 @@ MODES: dict[str, tuple[bool, bool, RoleValue | None, bool, int]] = {
 
 
 def negotiated(role: RoleValue, addpath: bool) -> Any:
-    """What the RIB reads of a session."""
-    return SimpleNamespace(
+    """A session with this role, which has ADD-PATH for every family of the model or for none."""
+    families = (IPV4, IPV6)
+    return negotiation.negotiated(
+        families,
+        addpath_send=families if addpath else (),
         role=role,
         peer_role=RoleValue.NO_ROLE,
         local_as=1,
         peer_as=2,
-        peer_address='peer',
-        filters_by_route_target=False,
-        addpath=SimpleNamespace(send=lambda afi, safi: addpath),
-        neighbor=SimpleNamespace(session=SimpleNamespace(peer_address='peer')),
     )
 
 
