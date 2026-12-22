@@ -713,6 +713,10 @@ class Control:
                     wanted |= select.POLLIN | select.POLLPRI
                 poller.register(io, wanted | select.POLLHUP | select.POLLNVAL | select.POLLERR)
 
+        # compiled, a signal taken since the last call is only recorded, and nothing here would
+        # run its handler: this does, and changes no mask
+        signal.pthread_sigmask(signal.SIG_BLOCK, ())
+
         ready = []
         for io, event in poller.poll(sleep_time):
             if event & select.POLLIN or event & select.POLLPRI:

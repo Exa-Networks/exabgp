@@ -171,6 +171,10 @@ class Control:
             if io is not None:
                 poller.register(io, select.POLLIN | select.POLLPRI | select.POLLHUP | select.POLLNVAL | select.POLLERR)
 
+        # compiled, a signal taken since the last call is only recorded, and nothing here would
+        # run its handler: this does, and changes no mask
+        signal.pthread_sigmask(signal.SIG_BLOCK, ())
+
         ready: list[int] = []
         for io, event in poller.poll(sleep_time):
             if event & select.POLLIN or event & select.POLLPRI:
