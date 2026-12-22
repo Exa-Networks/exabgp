@@ -11,6 +11,10 @@ Version 5.0.16:
    an UPDATE, which failed: the session closed with a NOTIFICATION and
    neither was sent (#1454).
    patch by: jd9091
+ * Fix: a connection found lost when sending a KEEPALIVE is a lost
+   connection, as when an UPDATE finds it: the "down" event says "closing
+   connection". It was taken for an expired hold timer, and the helpers
+   were told of a NOTIFICATION sent on a connection already gone.
  * CI: Python 3.8 and 3.9 are tested on Ubuntu 24.04, as GitHub has
    neither for the Ubuntu 26.04 its latest runner became.
 

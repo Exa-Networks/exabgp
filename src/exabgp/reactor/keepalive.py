@@ -9,8 +9,6 @@ from __future__ import annotations
 from exabgp.bgp.timer import SendTimer
 from exabgp.bgp.message import Notify
 
-from exabgp.reactor.network.error import NetworkError
-
 
 # =========================================================================== KA
 #
@@ -38,14 +36,14 @@ class KA:
                 yield False
                 continue
 
+            # a NetworkError is left as it is: the connection is lost, as when any other message
+            # finds it, and there is nobody left to send a NOTIFICATION to
             try:
                 # try to close the generator and raise a StopIteration in one call
                 next(generator)
                 next(generator)
                 # still running
                 yield True
-            except NetworkError:
-                raise Notify(4, 0, 'problem with network while trying to send keepalive') from None
             except StopIteration:
                 generator = None
                 yield False
