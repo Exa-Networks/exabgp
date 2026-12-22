@@ -93,7 +93,6 @@ class Reactor:
         self.max_loop_time: float = getenv().reactor.speed
         self._sleep_time: float = self.max_loop_time / 100
         self._busyspin: dict[int, int] = {}
-        self._ratelimit: dict[str, dict[int, int]] = {}
         self.early_drop: bool = getenv().daemon.drop
 
         self.processes: Processes
@@ -223,19 +222,6 @@ class Reactor:
             return True
         return False
 
-    def _rate_limited(self, peer: str, rate: int) -> bool:
-        if rate <= 0:
-            return False
-        second: int = int(time.time())
-        ratelimit: dict[int, int] = self._ratelimit.get(peer, {})
-        if second not in ratelimit:
-            self._ratelimit[peer] = {second: rate - 1}
-            return False
-        if self._ratelimit[peer][second] > 0:
-            self._ratelimit[peer][second] -= 1
-            return False
-        return True
-
     async def _wait_for_io(self, sleeptime: int) -> list[int]:
         """Wait for I/O using asyncio (async version)
 
@@ -275,17 +261,12 @@ class Reactor:
         - Monitors task completion/failure
         - Handles peer removal when tasks complete
         - Coordinates concurrent peer execution
-        - Applies rate limiting (matches sync mode line 565)
         """
         changed = False
 
         # Start all active peers as async tasks
         for key in self.active_peers():
             peer = self._peers[key]
-
-            # Limit the number of message handling per second (matches sync mode)
-            if self._rate_limited(key, peer.neighbor.rate_limit):
-                continue
 
             if peer._async_task is None:
                 peer.start_async_task()

@@ -55,6 +55,7 @@ from exabgp.reactor.delay import Delay
 from exabgp.reactor.keepalive import KA
 from exabgp.reactor.network.error import NetworkError
 from exabgp.reactor.protocol import Protocol, UpdateSender
+from exabgp.reactor.ratelimit import RateLimit
 from exabgp.reactor.timing import LoopTimer, timed_async
 from exabgp.rib.route import Route
 from exabgp.util.enumeration import TriState
@@ -265,6 +266,7 @@ class Peer:
         self._disable: Notify | None = Notify(6, 2) if neighbor.shutdown else None
 
         self._delay: Delay = Delay()
+        self._rate: RateLimit = RateLimit()
         self.recv_timer: ReceiveTimer | None = None
         # RFC 4724 4.2: the peer's Restart Time, counting from the loss of its Graceful
         # Restart session, and the session its stale routes were received on
@@ -1461,14 +1463,21 @@ class Peer:
     def _read_wait(self, new_routes: UpdateSender | None) -> float:
         """How long to wait for a message: not at all with routes ready to be sent.
 
-        Waiting between two batches kept a quiet peer to some 250 messages a second. It is
-        still what paces a neighbor with a rate-limit, and there is nothing to hurry for
-        while the peer has yet to read what it was last sent.
+        Waiting between two batches kept a quiet peer to some 250 messages a second. There
+        is nothing to hurry for while the peer has yet to read what it was last sent.
         """
         assert self.proto is not None
-        if not new_routes or self.neighbor.rate_limit > 0 or self.proto.unsent():
+        if not new_routes or self.proto.unsent():
             return MESSAGE_READ_SECONDS
         return 0.0
+
+    async def _keep_to_rate_limit(self) -> None:
+        """Wait for the next turn the `rate-limit` of the neighbor allows, or for a teardown."""
+        while not self._teardown_asked():
+            wait = self._rate.wait(self.neighbor.rate_limit)
+            if wait <= 0:
+                return
+            await asyncio.sleep(min(wait, MESSAGE_READ_SECONDS))
 
     async def _read_message_or_none(self, wait: float = MESSAGE_READ_SECONDS) -> Message | None:
         """Read the next message, or None when none arrived in time or API commands were applied.
@@ -1616,6 +1625,7 @@ class Peer:
 
         try:
             while not self._teardown_asked():
+                await self._keep_to_rate_limit()
                 peer_loop_timer.start()
 
                 # Handle configuration reload

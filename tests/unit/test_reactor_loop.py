@@ -5,7 +5,6 @@ Unit tests for reactor/loop.py (Reactor class).
 Test Coverage:
 - Exit codes
 - Spin prevention logic
-- Rate limiting logic
 - Peer management methods
 - Neighbor accessors
 
@@ -46,11 +45,10 @@ class MockReactor:
         self.daemon_start_time: float = time.time()
         self.exit_code: int = self.Exit.unknown
 
-        # Rate limiting
+        # Spin prevention
         self.max_loop_time: float = 1.0
         self._sleep_time: float = 0.01
         self._busyspin: dict[int, int] = {}
-        self._ratelimit: dict[str, dict[int, int]] = {}
 
         # Peers
         self._peers: dict[str, Any] = {}
@@ -69,20 +67,6 @@ class MockReactor:
             time.sleep(self._sleep_time)
             return True
         return False
-
-    def _rate_limited(self, peer: str, rate: int) -> bool:
-        """Check if peer is rate limited."""
-        if rate <= 0:
-            return False
-        second: int = int(time.time())
-        ratelimit: dict[int, int] = self._ratelimit.get(peer, {})
-        if second not in ratelimit:
-            self._ratelimit[peer] = {second: rate - 1}
-            return False
-        if self._ratelimit[peer][second] > 0:
-            self._ratelimit[peer][second] -= 1
-            return False
-        return True
 
     def active_peers(self) -> set[str]:
         """Return set of active peer names."""
@@ -252,64 +236,6 @@ class TestPreventSpin:
         current_second = int(time.time())
         assert current_second in reactor._busyspin
         assert old_second not in reactor._busyspin
-
-
-class TestRateLimited:
-    """Test per-peer rate limiting."""
-
-    def test_rate_limited_disabled_when_zero(self) -> None:
-        """Test rate limiting disabled when rate is 0."""
-        reactor = MockReactor()
-        result = reactor._rate_limited('peer1', 0)
-        assert result is False
-
-    def test_rate_limited_disabled_when_negative(self) -> None:
-        """Test rate limiting disabled when rate is negative."""
-        reactor = MockReactor()
-        result = reactor._rate_limited('peer1', -1)
-        assert result is False
-
-    def test_rate_limited_first_call_allowed(self) -> None:
-        """Test first call within rate is allowed."""
-        reactor = MockReactor()
-        reactor._ratelimit = {}
-        result = reactor._rate_limited('peer1', 10)
-        assert result is False
-
-    def test_rate_limited_decrements_counter(self) -> None:
-        """Test counter decrements each call."""
-        reactor = MockReactor()
-        reactor._ratelimit = {}
-        reactor._rate_limited('peer1', 10)
-
-        second = int(time.time())
-        assert reactor._ratelimit['peer1'][second] == 9
-
-    def test_rate_limited_blocks_when_exhausted(self) -> None:
-        """Test blocking when rate exhausted."""
-        reactor = MockReactor()
-        reactor._ratelimit = {}
-
-        # Exhaust the rate
-        for _ in range(10):
-            reactor._rate_limited('peer1', 10)
-
-        # Next call should be blocked
-        result = reactor._rate_limited('peer1', 10)
-        assert result is True
-
-    def test_rate_limited_per_peer_isolation(self) -> None:
-        """Test rate limits are per-peer."""
-        reactor = MockReactor()
-        reactor._ratelimit = {}
-
-        # Exhaust peer1's rate
-        for _ in range(10):
-            reactor._rate_limited('peer1', 10)
-
-        # peer2 should still be allowed
-        result = reactor._rate_limited('peer2', 10)
-        assert result is False
 
 
 class TestActivePeers:

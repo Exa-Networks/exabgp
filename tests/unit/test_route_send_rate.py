@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 os.environ['exabgp_log_enable'] = 'false'
 
 from exabgp.bgp.message import Message
+from exabgp.reactor.ratelimit import RateLimit
 from exabgp.rib import RIB
 from tests import negotiation
 from tests.session_pair import Pair, announce, drain, eventually, make_peer
@@ -60,19 +62,49 @@ def test_the_peer_is_still_read_between_two_batches() -> None:
     assert sent < ROUTES, 'nothing was read before the whole table had gone'
 
 
-def test_a_rate_limit_still_paces_the_routes() -> None:
-    """One message each 0.1s, as before: only a neighbor without a limit is hurried."""
+RATE = 40
 
-    def limited(configured: Any) -> None:
-        configured.rate_limit = 10
+
+def limited(configured: Any) -> None:
+    configured.rate_limit = RATE
+
+
+def test_a_rate_limit_is_the_messages_sent_a_second() -> None:
+    """It was one each 0.1s whatever the limit. Two seconds of the limit may meet in the one measured."""
 
     async def scenario() -> list[tuple[int, bytes]]:
         one, two = make_peer(1, configure=limited), make_peer(2)
         async with Pair(one, two) as pair:
             theirs = await pair.hang()
             await drain(theirs, 0.2)
-            announce(one, 100)
+            announce(one, 10 * RATE)
             return negotiation.messages(await drain(theirs, 1.0))
 
     updates = [kind for kind, _ in asyncio.run(scenario()) if kind == UPDATE]
-    assert 1 <= len(updates) <= 12
+    assert RATE / 2 <= len(updates) <= 2 * RATE
+
+
+def test_a_rate_limit_is_the_messages_read_a_second() -> None:
+    """Nothing limited what a peer sent us, where 5.x left it unread."""
+
+    async def scenario() -> int:
+        one, two = make_peer(1, configure=limited), make_peer(2)
+        async with Pair(one, two):
+            before = one.stats['receive-update']
+            announce(two, 10 * RATE)
+            await asyncio.sleep(1.0)
+            return one.stats['receive-update'] - before
+
+    assert RATE / 2 <= asyncio.run(scenario()) <= 2 * RATE
+
+
+def test_a_second_has_as_many_turns_as_the_rate(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+    rate = RateLimit()
+    assert [rate.wait(2) for _ in range(2)] == [0.0, 0.0]
+    now[0] += 0.75
+    assert rate.wait(2) == 0.25, 'the third is for the next second'
+    assert rate.wait(0) == 0.0, 'no limit'
+    now[0] += 0.25
+    assert [rate.wait(2) for _ in range(3)] == [0.0, 0.0, 1.0]
