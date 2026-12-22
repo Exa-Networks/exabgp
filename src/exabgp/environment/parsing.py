@@ -67,16 +67,19 @@ def api(_: str) -> str:
 
 
 def api_version(_: str) -> int:
-    """`auto` (0), each helper's version detected from its commands, or 4 or 6 for all of them."""
+    """`auto` (0), each helper's version detected from its commands, or 4 or 6 for all of them.
+
+    5 is 4: ExaBGP 5.x has the API of 4.x, and calls it by either name.
+    """
     if _.strip().lower() == 'auto':
         return 0
     try:
         version = int(_)
     except ValueError:
         raise TypeError(f'invalid API version: {_}') from None
-    if version not in (0, 4, 6):
-        raise TypeError(f'API version must be auto, 4 or 6, got {version}')
-    return version
+    if version not in (0, 4, 5, 6):
+        raise TypeError(f'API version must be auto, 4, 5 or 6, got {version}')
+    return 4 if version == 5 else version
 
 
 def methods(_: str) -> list[str]:

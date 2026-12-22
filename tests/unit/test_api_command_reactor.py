@@ -247,7 +247,7 @@ def test_api_version_sets_the_version_of_the_helpers_started_next(
     assert daemon.reactor.processes.api_version(HELPER) == API_V6
 
 
-@pytest.mark.parametrize('given', ['5', '7', 'six', '-4'])
+@pytest.mark.parametrize('given', ['3', '7', 'six', '-4'])
 def test_api_version_refuses_a_version_which_does_not_exist(daemon: Daemon, api_version: None, given: str) -> None:
     before = getenv().api.version
     lines = daemon.send(f'system api version {given}')
@@ -258,7 +258,7 @@ def test_api_version_refuses_a_version_which_does_not_exist(daemon: Daemon, api_
 
 
 def test_api_version_refusal_in_text(text_daemon: Daemon, api_version: None) -> None:
-    assert text_daemon.send('api version 9') == ['error: API version must be auto, 4 or 6, got 9', 'error']
+    assert text_daemon.send('api version 9') == ['error: API version must be auto, 4, 5 or 6, got 9', 'error']
 
 
 def test_an_unknown_command_is_answered_error(daemon: Daemon) -> None:

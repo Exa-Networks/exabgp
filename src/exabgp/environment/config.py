@@ -331,7 +331,7 @@ class ApiSection(ConfigSection):
 
     version: ConfigOption[int] = option(
         0,
-        'API version of every helper: auto (0, detected for each from its commands), 4 (legacy) or 6',
+        'API version of every helper: auto (0, detected for each from its commands), 4 or 5 (as ExaBGP 5.x) or 6',
         reader=parsing.api_version,
     )
     ack: ConfigOption[bool] = option(True, 'acknowledge api command(s) and report issues')

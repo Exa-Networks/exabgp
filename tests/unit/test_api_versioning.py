@@ -18,23 +18,24 @@ class TestApiVersionConfig:
     """Test API version configuration."""
 
     def test_api_version_parser_valid_values(self) -> None:
-        """Test api_version parser accepts valid values (auto, 4, 6)."""
+        """Test api_version parser accepts valid values (auto, 4, 5, 6)."""
         from exabgp.environment.parsing import api_version
 
         assert api_version('auto') == 0
         assert api_version('AUTO') == 0
         assert api_version('0') == 0
         assert api_version('4') == 4
+        assert api_version('5') == 4, 'ExaBGP 5.x has the API of 4.x'
         assert api_version('6') == 6
 
     def test_api_version_parser_invalid_values(self) -> None:
         """Test api_version parser rejects invalid values."""
         from exabgp.environment.parsing import api_version
 
-        with pytest.raises(TypeError, match='API version must be auto, 4 or 6'):
-            api_version('5')
+        with pytest.raises(TypeError, match='API version must be auto, 4, 5 or 6'):
+            api_version('3')
 
-        with pytest.raises(TypeError, match='API version must be auto, 4 or 6'):
+        with pytest.raises(TypeError, match='API version must be auto, 4, 5 or 6'):
             api_version('7')
 
         with pytest.raises(TypeError, match='invalid API version'):

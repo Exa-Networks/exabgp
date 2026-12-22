@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from exabgp.environment import getenv
 from exabgp.reactor.api.dispatch.common import Handler, UnknownCommand
 from exabgp.reactor.api.dispatch.v4 import dispatch_v4, translate_v4_to_v6
 from exabgp.reactor.api.dispatch.v6 import dispatch_v6
@@ -69,4 +70,8 @@ def dispatch_for(
         return dispatch_v6(command, reactor, service)
     if version == API_V4 and command_api_version(command) == API_V6:
         raise UnknownCommand(command)
+    # 5.0 took it as the adj-rib-out of every neighbor. Only where API 4 was asked for: a word
+    # forgotten is an error to anyone else, a helper found to use API 4 included
+    if words == ['clear', 'adj-rib'] and version == API_V4 and getenv().api.version == API_V4:
+        return dispatch_v4('clear adj-rib out', reactor, service)
     return dispatch_v4(command, reactor, service)
