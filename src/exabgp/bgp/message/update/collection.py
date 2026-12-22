@@ -59,11 +59,18 @@ def validate_announce_nlri(nlri: NLRI, nexthop: IP) -> str | None:
     This is the single source of truth for announce validation:
     - Called at wire format generation time (required for all routes)
     - Called at API level for early feedback (optional but better UX)
+    - Called when a configuration is loaded, where its session would reset at every send
 
     Withdrawals don't need this validation (RFC 4271: MP_UNREACH_NLRI has no nexthop).
     """
-    # 1. Nexthop validation - required for unicast/multicast announces
-    if nlri.safi in (SAFI.unicast, SAFI.multicast) and nexthop.afi == AFI.undefined:
+    from exabgp.bgp.message.update.nlri.empty import Empty
+
+    # attributes alone, `attributes origin igp;`: an UPDATE which announces no route
+    if isinstance(nlri, Empty):
+        return None
+
+    # 1. Nexthop validation - required for announces, but of a flow (RFC 8955 4)
+    if nlri.safi not in (SAFI.flow_ip, SAFI.flow_vpn) and nexthop.afi == AFI.undefined:
         # Check for undefined nexthop (IP.NoNextHop has afi=AFI.undefined)
         return f'announce requires nexthop: {nlri}'
 

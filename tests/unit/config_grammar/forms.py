@@ -227,6 +227,13 @@ def route_forms() -> list[Form]:
     return forms
 
 
+def _whole(family: str, value: str) -> str:
+    """The label and the rd without which a route of the family is refused, whatever the value beside them."""
+    needed = {'nlri-mpls': {'label': '5'}, 'mpls-vpn': {'rd': '1:1', 'label': '5'}}.get(family, {})
+    given = value.split()[0].replace('route-distinguisher', 'rd')
+    return ''.join(f'{keyword} {number} ' for keyword, number in needed.items() if keyword != given)
+
+
 def announce_forms() -> list[Form]:
     """Each announce family with the static values (compared only), and the written corpus."""
     forms = []
@@ -235,7 +242,7 @@ def announce_forms() -> list[Form]:
             for value, _ in ROUTE_VALUE_FORMS:
                 # the form's own next-hop is the route's: a second one is refused
                 nexthop = '' if value.startswith('next-hop') else f'next-hop {ANNOUNCE_NEXTHOP[afi]} '
-                line = f'{family} {ANNOUNCE_PREFIX[afi]} {nexthop}{value}'
+                line = f'{family} {ANNOUNCE_PREFIX[afi]} {nexthop}{_whole(family, value)}{value}'
                 forms.append(Form(('neighbor', 'announce', afi), line, None))
     for afi, family, rest, valid in ANNOUNCE_FORMS:
         forms.append(Form(('neighbor', 'announce', afi), f'{family} {rest}', valid))

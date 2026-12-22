@@ -240,21 +240,22 @@ class TestNeighborLoop:
         )
 
     def test_a_value_error_after_output_keeps_what_was_written(self, tmp_path: Path) -> None:
-        # The second route has no next hop, which is refused only when its UPDATE is built.
-        conf = tmp_path / 'two-routes.conf'
+        # The local AS of the second neighbor is refused only when its session is negotiated.
+        conf = tmp_path / 'two-neighbors.conf'
         conf.write_text(
-            'neighbor 127.0.0.1 {\n'
-            '\trouter-id 1.2.3.4;\n'
-            '\tlocal-address 127.0.0.1;\n'
-            '\tlocal-as 1;\n'
-            '\tpeer-as 1;\n'
-            '\tstatic {\n'
-            '\t\troute 10.0.0.0/25 next-hop 1.2.3.4;\n'
-            '\t\troute 10.0.0.128/25;\n'
-            '\t}\n'
-            '}\n'
+            ''.join(
+                f'neighbor {peer} {{\n'
+                '\trouter-id 1.2.3.4;\n'
+                '\tlocal-address 127.0.0.1;\n'
+                f'\tlocal-as {asn};\n'
+                f'\tpeer-as {asn};\n'
+                '\tstatic { route 10.0.0.0/25 next-hop 1.2.3.4; }\n'
+                '}\n'
+                for peer, asn in (('127.0.0.1', 1), ('127.0.0.2', 23456))
+            )
         )
         code, output = _run(['-c', str(conf)])
         assert code == 1
-        head = MARKER + '00310200000015400101004002004003040102030440050400000064190A0000'
-        assert output == f'{head}00\nconfiguration error: announce requires nexthop: 10.0.0.128/25\n'
+        written, refused = output.split('\n', 1)
+        assert written.startswith(MARKER) and written.endswith('190A000000')
+        assert refused == 'configuration error: AS_TRANS is a wire placeholder, not a resolved local ASN\n'

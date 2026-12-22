@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from exabgp.bgp.message.update.collection import validate_announce_nlri
 from exabgp.bgp.neighbor import Neighbor
 from exabgp.bgp.neighbor.settings import NeighborSettings
 from exabgp.configuration.grammar import shape
@@ -328,7 +329,7 @@ def _warn_hexadecimal_password(neighbor: Neighbor) -> None:
 
 
 def _check_routes(neighbor: Neighbor, settings: NeighborSettings) -> None:
-    """Every route resolves its next-hop self, is of a family the neighbor negotiates, and has a next-hop it may send."""
+    """Every route resolves its next-hop self, is of a family the neighbor negotiates, and is whole, with a next-hop it may send."""
     families = neighbor.families()
     for route in neighbor.routes:
         try:
@@ -342,7 +343,8 @@ def _check_routes(neighbor: Neighbor, settings: NeighborSettings) -> None:
                 f'Trying to announce a route of type {family[0]},{family[1]} when we are not announcing the family to our peer'
             )
         refused = (
-            neighbor.next_hop_refused(resolved.nexthop)
+            validate_announce_nlri(route.nlri, resolved.nexthop)
+            or neighbor.next_hop_refused(resolved.nexthop)
             or neighbor.next_hop_is_the_peer(route)
             or _extended_next_hop(neighbor, settings, family, resolved)
         )

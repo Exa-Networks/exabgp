@@ -23,7 +23,18 @@ SELECT_FORMS: list[tuple[str, str, str, bool]] = [
     ('ipv4', 'mup', 'mup-dsd 10.0.0.1 rd 100:100 next-hop 10.0.0.1', True),
     ('ipv4', 'mup', 'mup-dsd 2001:db8::1 rd 100:100', False),
     ('ipv4', 'mup', 'mup-t1st 10.0.1.0/24 rd 100:100 teid 12345 qfi 9 endpoint 10.0.0.1 next-hop 10.0.0.1', True),
-    ('ipv4', 'mup', 'mup-t1st 10.0.1.0/24 rd 100:100 teid 12345 qfi 9 endpoint 10.0.0.1 source 10.0.0.2', True),
+    (
+        'ipv4',
+        'mup',
+        'mup-t1st 10.0.1.0/24 rd 100:100 teid 12345 qfi 9 endpoint 10.0.0.1 source 10.0.0.2',
+        False,
+    ),  # no next-hop
+    (
+        'ipv4',
+        'mup',
+        'mup-t1st 10.0.1.0/24 rd 100:100 teid 12345 qfi 9 endpoint 10.0.0.1 source 10.0.0.2 next-hop 10.0.0.1',
+        True,
+    ),
     ('ipv4', 'mup', 'mup-t1st 10.0.1.0/24 rd 100:100 teid 12345 qfi 64 endpoint 10.0.0.1', False),
     ('ipv4', 'mup', 'mup-t1st 10.0.1.0/24 rd 100:100 teid x qfi 9 endpoint 10.0.0.1', False),
     ('ipv4', 'mup', 'mup-t1st 10.0.1.0/24 rd 100:100 qfi 9', False),
@@ -44,17 +55,31 @@ SELECT_FORMS: list[tuple[str, str, str, bool]] = [
     ('ipv4', 'mcast-vpn', 'source-ad source 10.0.0.1 group 239.0.0.1 rd 1:1 next-hop 10.0.0.1', True),
     ('ipv4', 'mcast-vpn', 'source-join source 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 65000 next-hop 10.0.0.1', True),
     ('ipv4', 'mcast-vpn', 'shared-join rp 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 65000 next-hop 10.0.0.1', True),
-    ('ipv4', 'mcast-vpn', 'shared-join rp 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 65000 origin igp med 5', True),
+    (
+        'ipv4',
+        'mcast-vpn',
+        'shared-join rp 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 65000 origin igp med 5',
+        False,
+    ),  # no next-hop
+    (
+        'ipv4',
+        'mcast-vpn',
+        'shared-join rp 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 65000 origin igp med 5 next-hop 10.0.0.1',
+        True,
+    ),
     ('ipv4', 'mcast-vpn', 'shared-join rp 10.0.0.1 group 239.0.0.1 rd 1:1 source-as x', False),
     ('ipv4', 'mcast-vpn', 'shared-join rp 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 4294967296', False),
     ('ipv4', 'mcast-vpn', 'shared-join source 10.0.0.1 group 239.0.0.1 rd 1:1 source-as 1', False),
     ('ipv4', 'mcast-vpn', 'source-ad source 10.0.0.1 group 239.0.0.1', False),
     ('ipv4', 'mcast-vpn', 'source-ad source 2001:db8::1 group 239.0.0.1 rd 1:1', False),
-    ('ipv4', 'mcast-vpn', 'source-ad source 10.0.0.1 group 239.0.0.1 rd 1:1 name x', True),
+    ('ipv4', 'mcast-vpn', 'source-ad source 10.0.0.1 group 239.0.0.1 rd 1:1 name x', False),  # no next-hop
+    ('ipv4', 'mcast-vpn', 'source-ad source 10.0.0.1 group 239.0.0.1 rd 1:1 name x next-hop 10.0.0.1', True),
     ('ipv4', 'mcast-vpn', 'nothing source 10.0.0.1', False),
     ('ipv6', 'mcast-vpn', 'source-ad source fd00::1 group ff0e::1 rd 1:1 next-hop 10.0.0.1', True),
-    ('ipv6', 'mcast-vpn', 'source-join source fd00::1 group ff0e::1 rd 1:1 source-as 65000', True),
-    ('ipv6', 'mcast-vpn', 'shared-join rp fd00::1 group ff0e::1 rd 1:1 source-as 65000', True),
+    ('ipv6', 'mcast-vpn', 'source-join source fd00::1 group ff0e::1 rd 1:1 source-as 65000', False),  # no next-hop
+    ('ipv6', 'mcast-vpn', 'source-join source fd00::1 group ff0e::1 rd 1:1 source-as 65000 next-hop 10.0.0.1', True),
+    ('ipv6', 'mcast-vpn', 'shared-join rp fd00::1 group ff0e::1 rd 1:1 source-as 65000', False),  # no next-hop
+    ('ipv6', 'mcast-vpn', 'shared-join rp fd00::1 group ff0e::1 rd 1:1 source-as 65000 next-hop 10.0.0.1', True),
     ('ipv6', 'mcast-vpn', 'nothing', False),
     ('ipv6', 'mup', 'nothing', False),
 ]

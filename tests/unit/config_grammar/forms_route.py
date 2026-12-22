@@ -145,10 +145,9 @@ ROUTE_VALUE_FORMS: list[tuple[str, bool]] = [
     ('label 1048575', True),
     ('label 1048576', False),
     ('label x', False),
-    ('rd 65000:1', True),
-    ('rd 10.0.0.1:1', True),
-    ('rd 4200000000:1', True),
-    ('route-distinguisher 65000:1', True),
+    # with no label the route can not be sent: refused, as in 5.0 (with one, below)
+    ('rd 65000:1', False),
+    ('route-distinguisher 65000:1', False),
     ('route-distinguisher 65000', False),
     ('rd 10.0.0:1', False),
     ('rd 10.0.0.1:65536', False),
@@ -191,9 +190,14 @@ ROUTE_VALUE_FORMS: list[tuple[str, bool]] = [
 ]
 
 ROUTE_DOCUMENTS_BODY: list[tuple[str, bool]] = [
+    *(
+        (f'static {{ route 10.0.0.0/24 {route} }}', True)
+        for rd in ('rd 65000:1', 'rd 10.0.0.1:1', 'rd 4200000000:1', 'route-distinguisher 65000:1')
+        for route in (f'next-hop 10.0.0.1 {rd} label 5;', f'{{ next-hop 10.0.0.1; {rd}; label 5; }}')
+    ),
     ('static { route 10.0.0.0/24 next-hop 10.0.0.2; route 10.0.1.0/24 next-hop 10.0.0.2; }', True),
     ('static { route 10.0.0.0/24 next-hop 10.0.0.2; } static { route 10.0.1.0/24 next-hop 10.0.0.2; }', True),
-    ('static { route 10.0.0.0/24; }', True),
+    ('static { route 10.0.0.0/24; }', False),  # no next-hop, as every route but a flow needs
     ('static { route 10.0.0.1 next-hop 10.0.0.2; }', True),
     ('static { route 10.0.0.1/24 next-hop 10.0.0.2; }', False),  # host bits
     ('static { route 10.0.0.0/x next-hop 10.0.0.2; }', False),  # a mask which is no number was a host route
@@ -208,17 +212,19 @@ ROUTE_DOCUMENTS_BODY: list[tuple[str, bool]] = [
     ('static { route 10.0.0.0/24 next-hop 10.0.0.2 rd 1:1 label 5; }', True),
     ('static { route 10.0.0.0/24 next-hop 10.0.0.2 split /26 community 1:1; }', True),
     ('static { route 10.0.0.0/24 { next-hop 10.0.0.2; rd 1:1; label [ 5 6 ]; } }', True),
-    ('static { route 10.0.0.0/24 { } }', True),
+    ('static { route 10.0.0.0/24 { } }', False),
     ('static { route 10.0.0.0/24 { next-hop self; } }', True),
     ('static { route 2001:db8::/32 { next-hop self; } }', False),
     ('static { route { next-hop 10.0.0.2; } }', False),
-    ('static { route 10.0.0.0/24 { split /25; } route 10.0.1.0/24 next-hop 10.0.0.2; }', True),
+    ('static { route 10.0.0.0/24 { split /25; } route 10.0.1.0/24 next-hop 10.0.0.2; }', False),
+    ('static { route 10.0.0.0/24 { split /25; next-hop 10.0.0.2; } route 10.0.1.0/24 next-hop 10.0.0.2; }', True),
     ('static { attributes next-hop 10.0.0.2 nlri 10.0.0.0/24 10.0.1.0/24; }', True),
     ('static { attribute next-hop 10.0.0.2 nlri 10.0.0.0/24; }', True),
     ('static { attributes next-hop 10.0.0.2 origin igp; }', True),
     ('static { attributes next-hop self nlri 10.0.0.0/24; }', True),
-    ('static { attributes next-hop 10.0.0.2 rd 1:1 nlri 10.0.0.0/24; }', True),
-    ('static { attributes nlri 10.0.0.0/24; }', True),
+    ('static { attributes next-hop 10.0.0.2 rd 1:1 nlri 10.0.0.0/24; }', False),
+    ('static { attributes next-hop 10.0.0.2 rd 1:1 label 5 nlri 10.0.0.0/24; }', True),
+    ('static { attributes nlri 10.0.0.0/24; }', False),
     ('static { attributes nlri; }', True),
     ('static { attributes next-hop 10.0.0.2 nlri nothing; }', False),
     ('static { attributes nothing 1 nlri 10.0.0.0/24; }', False),
@@ -241,7 +247,7 @@ ANNOUNCE_NEXTHOP = {'ipv4': '10.0.0.1', 'ipv6': '2001:db8::1'}
 ANNOUNCE_FORMS: list[tuple[str, str, str, bool]] = [
     ('ipv4', 'unicast', '10.0.0.0/24 next-hop 10.0.0.1', True),
     ('ipv4', 'unicast', '10.0.0.0/24 next-hop self', True),
-    ('ipv4', 'unicast', '10.0.0.0/24', True),
+    ('ipv4', 'unicast', '10.0.0.0/24', False),
     ('ipv4', 'unicast', '10.0.0.0/24 next-hop 10.0.0.1 med 4294967295', True),
     ('ipv4', 'unicast', '10.0.0.0/24 next-hop 10.0.0.1 med 4294967296', False),
     ('ipv4', 'unicast', '10.0.0.0/24 next-hop 10.0.0.1 local-preference 4294967296', False),
@@ -255,10 +261,13 @@ ANNOUNCE_FORMS: list[tuple[str, str, str, bool]] = [
     ('ipv4', 'multicast', '224.0.0.0/24 next-hop 10.0.0.1', True),
     ('ipv4', 'multicast', '224.0.0.0/24 next-hop 10.0.0.1 path-information 1.2.3.4', False),
     ('ipv4', 'nlri-mpls', '10.0.0.0/24 next-hop 10.0.0.1 label 5', True),
-    ('ipv4', 'nlri-mpls', '10.0.0.0/24 next-hop 10.0.0.1', True),
+    ('ipv4', 'nlri-mpls', '10.0.0.0/24 next-hop 10.0.0.1', False),
+    ('ipv4', 'nlri-mpls', '10.0.0.0/24 label 5', False),
     ('ipv4', 'nlri-mpls', '10.0.0.0/24 next-hop 10.0.0.1 rd 1:1', False),
     ('ipv4', 'mpls-vpn', '10.0.0.0/24 next-hop 10.0.0.1 rd 1:1 label 5', True),
-    ('ipv4', 'mpls-vpn', '10.0.0.0/24 next-hop 10.0.0.1', True),
+    ('ipv4', 'mpls-vpn', '10.0.0.0/24 next-hop 10.0.0.1', False),
+    ('ipv4', 'mpls-vpn', '10.0.0.0/24 next-hop 10.0.0.1 label 5', False),
+    ('ipv4', 'mpls-vpn', '10.0.0.0/24 next-hop 10.0.0.1 rd 1:1', False),
     ('ipv4', 'mpls-vpn', '10.0.0.0/24 next-hop 10.0.0.1 rd x', False),
     ('ipv4', 'labeled-unicast', '10.0.0.0/24 next-hop 10.0.0.1 label 5', False),
     ('ipv6', 'unicast', '2001:db8::/48 next-hop 2001:db8::1', True),

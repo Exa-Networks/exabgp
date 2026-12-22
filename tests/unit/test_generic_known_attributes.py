@@ -86,7 +86,7 @@ def test_a_vpn_route_with_only_a_next_hop_of_octets_is_refused(daemon: Daemon) -
     """MP_REACH_NLRI needs a next-hop, which octets kept as written do not give it."""
     lines = daemon.send(f'peer * announce ipv4 mpls-vpn 10.0.0.0/24 rd 1:1 label 100 {NEXT_HOP}')
     assert lines[-1] == 'error', lines
-    assert 'needs a next-hop' in lines[0]
+    assert 'requires nexthop' in lines[0]
     assert daemon.announced(FIRST) == []
 
 
