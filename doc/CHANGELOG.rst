@@ -4,6 +4,33 @@ Version explained:
  - bug   : increase on bug or incremental changes
 
 Version 6.0.0:
+ * Feature: `exabgp server --api-version <4|5|6|auto>` sets exabgp.api.version from the command
+   line. 4, or 5 which is the same, has every helper use the commands and output of ExaBGP 5.x,
+   for one which only reads and so never says which it is written for.
+ * Fix: where API 4 is asked for, by that option, the environment or `system api version 4`,
+   a bare `clear adj-rib` clears the adj-rib-out of every neighbor, as in 5.x, and healthcheck
+   writes the commands of API 4, where each of them was refused. A bare `clear adj-rib` stays an
+   error for anyone else.
+ * Fix: an API 4 `teardown <code>` which names no neighbor closes no session, as in 5.x. It
+   closed every one of them.
+ * Fix: a route which can not be sent, with no next-hop, or labelled with no label or rd, is
+   refused when the configuration is loaded and by the API. Its session was reset at every
+   send, for ever. 5.x refused the one line forms too, but loaded a route block with no
+   next-hop, and reset its session in the same way.
+ * Incompatible: three of those kept their session in 5.x and are refused: "attributes ... nlri"
+   with no next-hop and "announce { ipv4 { mpls-vpn } }" with no label, neither ever sent, and a
+   route block with an rd and no label, which was sent without one.
+ * Fix: `rate-limit` of a neighbor is the messages a second it is sent, and is read from, as in
+   5.x. It limited nothing read, and sent ten a second whatever the number.
+ * Fix: `clear adj-rib out` typed in `exabgp cli` is sent to the daemon. It cleared the screen,
+   which `clear` alone still does.
+ * Fix: the routes of an API 4 helper which announces and exits at once are kept, as in 5.x.
+   They were withdrawn when it was gone before its first command was read.
+ * Fix: the BGP-LS JSON of a LAN Adjacency SID is `sr-adj-lan-sids` again, with the neighbor,
+   the weight and the SIDs. It was `sr-adj-lan`, and only its flags.
+ * Fix: an attribute flag of more than one octet, an IPv6 address in `extended-community`, and a
+   hexadecimal extended community of less than eight octets are refused. The first reset the
+   session at every send, the others were sent as other communities than those written.
  * Fix: a helper which asks for `send { refresh; }` is told of the BoRR and EoRR of an enhanced
    route refresh (RFC 7313). They were decoded as an UPDATE once written, which failed: the
    session closed with a NOTIFICATION after the BoRR, and the EoRR was never sent (#1454).
@@ -370,7 +397,7 @@ Version 6.0.0:
    readable form as "data" too, as 5.x did.
  * Note: a helper is held to API 4 or 6 by the first command it writes. A 5.x helper which
    only reads, never writing a command, is written API 6 JSON: start ExaBGP with
-   exabgp_api_version=4 for it.
+   exabgp_api_version=4, or `exabgp server --api-version 4`, for it.
  * Fix: a neighbor with a flow block holds each of its routes once. The flow block kept the
    list of the routes read so far, which the neighbor took as well, so every route of the
    neighbor, static ones included, was there twice: "exabgp configuration export" listed

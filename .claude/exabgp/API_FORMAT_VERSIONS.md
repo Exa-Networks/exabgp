@@ -21,8 +21,11 @@ ExaBGP supports two API versions:
 **Configuration:**
 ```bash
 # Environment variable
-exabgp_api_version=4   # Use legacy v4
-exabgp_api_version=6   # Use current v6 (default)
+exabgp_api_version=4   # Use legacy v4 (5 is accepted, and is 4: ExaBGP 5.x has the API of 4.x)
+exabgp_api_version=6   # Use current v6
+
+# Command line, the same setting
+exabgp server --api-version 4 <configuration>
 
 # Configuration file
 api {
@@ -30,6 +33,11 @@ api {
     version 6;   # Use current v6 (default)
 }
 ```
+
+**Asked for, or detected:** a helper is held to v4 or v6 by the first command it writes. Asking for
+v4 as above does two things more:
+- a bare `clear adj-rib` clears the adj-rib-out of every neighbor, as ExaBGP 5.x did (an error otherwise)
+- helpers are started with `exabgp_api_version` set to it, so `healthcheck` writes v4 commands
 
 ---
 
@@ -128,7 +136,7 @@ help                        # Show available commands
 version                     # Show ExaBGP version
 crash                       # Crash daemon (debug only)
 queue-status                # Show command queue status
-api version [4|6]           # Show or set API version
+api version [4|5|6|auto]           # Show or set API version
 ```
 
 ### RIB Operations
@@ -243,7 +251,7 @@ system help                 # Show available commands
 system version              # Show ExaBGP version
 system crash                # Crash daemon (debug only)
 system queue-status         # Show command queue status
-system api version [4|6]    # Show or set API version
+system api version [4|5|6|auto]    # Show or set API version
 ```
 
 ### RIB Operations

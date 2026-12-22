@@ -133,6 +133,32 @@ configuration or API command, JSON or text output, bytes on the wire, a default,
 
 ## Needs Thomas
 
+### Decided by Thomas, 2026-12-22
+
+He was sent the list as 22 questions. Items 1 to 11 are done as proposed, 12 to 15 are kept, the rest is left as it is.
+
+| Item | Decision | Commit |
+|------|----------|--------|
+| T1 | JSON of 5.x again, `sr-adj-lan-sids` | 6711a5360 |
+| H3 | `exabgp server --api-version`, healthcheck writes API 4 | 1e633e365, ccd4b87e3 |
+| F1 | refused at load and by the API | e076f8227 |
+| D6 | an error, but where API 4 or 5 is asked for | dd6a030c1 |
+| D1 | closes no session | ad59ccc61 |
+| L1 | messages a second, as 5.x | 1f1178f97 |
+| C1 | sent to the daemon | 4e1d1fa03 |
+| P1 | routes kept | 17808c33f |
+| Y4 | refused | 20c678dc6 |
+| Y5 | refused | 6b815c64b |
+| Y6 | refused | eb449ee94 |
+| K1 | kept, and fixed in 5.0 too | f53e362b9 of the 5.0 repository |
+| K2, V11, V17 | kept | |
+| N2, Y1, Y3, C5, P2, D2, O1, the smaller ones | left as they are | |
+
+F1 as measured against 5.0 (live sessions, 18s each): a route with no next-hop had 5.0 reconnect for ever as well
+when it was loaded, in a route block or labelled. 5.0 kept the session for three forms, now refused: `attributes ...
+nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a route block with an rd and no label.
+
+
 - (1) JSON prints a BGP-LS VPN route under `bgp-ls bgp-ls`, as 5.x does. Should 6.0 say `bgp-ls bgp-ls-vpn`?
   The fix keeps the 5.x key until answered.
 - (T1) `bgpls/link/lanadjacencysid.py:160`: a LAN Adjacency SID is reported as `sr-adj-lan` with its flags
@@ -226,11 +252,11 @@ configuration or API command, JSON or text output, bytes on the wire, a default,
 - An ended session of a range leaves its RIB in `RIB._cache`. One per address of the range at most, and Graceful Restart needs it when the peer returns.
 - `_settle()` in `cli/persistent_connection.py` tells with two pings that the daemon is done, and the socket helper needs four. It takes a command which timed out after 5 seconds and a connection coming in at that moment. Not reproduced.
 - An exception the main loop does not expect leaves without `shutdown()`, as in 5.x.
-- `qa/bin/check_reload_cleanup` was never run on the branch: it needs the loopback alias 127.0.0.2.
+- ~~`qa/bin/check_reload_cleanup` was never run on the branch: it needs the loopback alias 127.0.0.2.~~ Run since, it passes.
 
 ## Verification notes
 
-- `test_everything` refuses to start without the loopback aliases 127.0.0.2 and 127.0.0.4 (sudo). Each stage was run by its own command instead.
+- ~~`test_everything` refuses to start without the loopback aliases 127.0.0.2 and 127.0.0.4 (sudo). Each stage was run by its own command instead.~~ The aliases are up since 2026-12-22, and it passed 28 of 28 on c7c9a05f7.
 - 2026-12-22: static checks, unit and fuzz tests plain, compiled and with `-O` on 5f7be871c. The encoding, decoding, API and
   CLI suites, plain and compiled, on b431acaf0, the configuration tools and the comparisons with 5.x on 3349c3c6a: only
   tests and this file changed after bd58b52b6. All pass, but for the two tests which need 127.0.0.4.
@@ -251,7 +277,8 @@ Baseline on `3605085d8`: 17125 passed, 2 failed both in
 **Last worked:** 2026-12-22
 
 All fixes are on the branch `adversarial-review`, one commit each: `git log 95478bafa..adversarial-review`.
-Nothing is pushed or merged. What is left is the answers to "Needs Thomas", then one commit for each.
+Nothing is pushed or merged. The answers to "Needs Thomas" are in, one commit each. What is left is to merge the
+branch into `main`, which Thomas has not been asked yet.
 The findings table names commits: do not rewrite the history of the branch.
 
 `main` had three regressions from 95478bafa, rows 96 to 98: the watchdog routes given by a helper are kept
