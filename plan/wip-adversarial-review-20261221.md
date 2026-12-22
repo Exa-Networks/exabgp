@@ -127,6 +127,9 @@ configuration or API command, JSON or text output, bytes on the wire, a default,
 | 99 | reactor | `reactor/daemon.py` | a pid file with a number too large for a pid ends the start in a traceback | fixed: 33de5cc44 |
 | 100 | nlri, message | `nlri/flow.py`, `operational.py`, `refresh.py` | mypyc build: a neighbor holding a flow prefix, an OPERATIONAL or a ROUTE-REFRESH can not be copied | fixed: dcf918b61 |
 | 101 | reactor | `reactor/delay.py`, `network/outgoing.py` | a clock set back holds the next connection for as long | fixed: abaf77766 |
+| 102 | bgp | `neighbor/session.py` | mypyc build: no session connects, a field with no value (made by the commit of `local-address auto` on this branch) | fixed: e3f75c368 |
+| 103 | application | `unixsocket.py`, `pipe.py` | mypyc build: a SIGTERM taken just before the poll is not acted on until a second one | fixed: 02b974c73 |
+| 104 | packaging | `pyproject.toml` | mypyc build: `python -m exabgp` can not start | fixed: bd58b52b6 |
 
 ## Needs Thomas
 
@@ -228,6 +231,10 @@ configuration or API command, JSON or text output, bytes on the wire, a default,
 ## Verification notes
 
 - `test_everything` refuses to start without the loopback aliases 127.0.0.2 and 127.0.0.4 (sudo). Each stage was run by its own command instead.
+- 2026-12-22, last commit which changes code or packaging (bd58b52b6): static checks and the encoding, decoding, API and
+  CLI suites pass, plain and compiled. Unit and fuzz tests pass plain, with `-O` and compiled, but for the two tests which
+  need 127.0.0.4. The configuration tools and the comparisons with 5.x ran on 33de5cc44, before rows 102 to 104.
+- Compiled, tests which replace a method are skipped, by `needs_replaceable_methods()` for those of the review.
 - `qa/bin/functional` stops every process with `sbin/exabgp` in its command line, ours or not: nothing else may run then.
 - ~~Three test files were left in the main checkout by an agent.~~ Deleted on 2026-12-21, with the agreement of Thomas.
 

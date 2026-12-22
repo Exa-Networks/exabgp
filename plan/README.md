@@ -30,7 +30,7 @@ Superseded (2025), kept for history:
 
 | Plan | Description |
 |------|-------------|
-| `wip-adversarial-review-20261221.md` | Review of the whole tree: 101 findings fixed, one commit each; questions wait for Thomas |
+| `wip-adversarial-review-20261221.md` | Review of the whole tree: 104 findings fixed, one commit each; questions wait for Thomas |
 | `wip-mypyc.md` | Whole-package mypyc build, wheel and binary integration; completion awaits green artifact CI |
 | `wip-two-tree-parity.md` | Keep 5.0 production-safe, bring main's coverage up |
 | `type-safety/` | MyPy error reduction |
