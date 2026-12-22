@@ -1,6 +1,7 @@
 # Adversarial review of the whole tree
 
-**Status:** 🔄 WIP: every fix is on the branch, the questions wait for Thomas
+**Status:** ✅ Merged into `main` and pushed on 2026-12-22, the CI is green on `b04c474a2`
+~~🔄 WIP: every fix is on the branch, the questions wait for Thomas~~
 **Created:** 2026-12-21
 **Base:** `3605085d8`
 
@@ -158,7 +159,7 @@ F1 as measured against 5.0 (live sessions, 18s each): a route with no next-hop h
 when it was loaded, in a route block or labelled. 5.0 kept the session for four forms, now refused: `attributes ...
 nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a route block with an rd and no label
 (sent without one), a route block with no next-hop held back by `watchdog` and `withdraw`. Thomas was told that 5.x
-refused all of F1, which is wrong for these: he is to be told.
+refused all of F1, which is wrong for these: ~~he is to be told~~ he was told on 2026-12-22, and has not asked for a change.
 
 In the history: ad59ccc61 has its test in dd6a030c1, and the migration test and two healthcheck tests fail from
 ad59ccc61 and ccd4b87e3 until ce50c61c8 and 60c3f3820.
@@ -281,10 +282,18 @@ Baseline on `3605085d8`: 17125 passed, 2 failed both in
 
 **Last worked:** 2026-12-22
 
-All fixes are on the branch `adversarial-review`, one commit each: `git log 95478bafa..adversarial-review`.
-Nothing is pushed or merged. The answers to "Needs Thomas" are in, one commit each. What is left is to merge the
-branch into `main`, which Thomas has not been asked yet.
-The findings table names commits: do not rewrite the history of the branch.
+All fixes are in `main`, one commit each: `git log 95478bafa..b04c474a2`. Merged by fast-forward and pushed on
+2026-12-22 at the request of Thomas, and the branch `adversarial-review` deleted. The hashes of the findings table
+are those of `main`. The 5.0 branch was pushed too, at `f53e362b9`.
+
+`api-broken-flow` of 5.0 failed in the CI on `95478bafa`, and once more after the merge. `b04c474a2` fixes a route which waited 0.1s
+when queued while the session was not reading, and was lost when withdrawn meanwhile. It fits that failure, which was
+not reproduced here: if it comes back, the cause is another one.
+
+~~All fixes are on the branch `adversarial-review`, one commit each: `git log 95478bafa..adversarial-review`.~~
+~~Nothing is pushed or merged. The answers to "Needs Thomas" are in, one commit each. What is left is to merge the
+branch into `main`, which Thomas has not been asked yet.~~
+~~The findings table names commits: do not rewrite the history of the branch.~~
 
 `main` had three regressions from 95478bafa, rows 96 to 98: the watchdog routes given by a helper are kept
 apart from the configured ones, which also answers the ownership finding of the automated security review.
