@@ -248,7 +248,8 @@ Display Format (optional prefix):
             self._quit()
             return True
 
-        if cmd == 'clear':
+        # alone: `clear adj-rib out` is for the daemon, as in exabgpcli
+        if cmd == 'clear' and len(tokens) == 1:
             # Clear screen
             os.system('clear' if os.name != 'nt' else 'cls')
             return True
