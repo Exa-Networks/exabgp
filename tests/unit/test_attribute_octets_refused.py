@@ -34,3 +34,9 @@ def test_an_ipv6_address_is_no_extended_community(name: str) -> None:
     assert 'takes an IPv4 address' in refusal(f'{ROUTE} extended-community [ {name} 2001:db8::1 {beside} {beside} ]')
     assert 'takes an IPv4 address' in refusal(f'{ROUTE} extended-community {name} 2001:db8::1')
     assert refusal(f'{ROUTE} extended-community [ {name} 192.0.2.9 ]') == ''
+
+
+def test_a_short_extended_community_is_refused() -> None:
+    assert 'it is 8 octets' in refusal(f'{ROUTE} extended-community [ 0x00020001 0x00000001 ]')
+    assert refusal(f'{ROUTE} extended-community 0x')
+    assert refusal(f'{ROUTE} extended-community [ 0x0002000100000001 ]') == ''

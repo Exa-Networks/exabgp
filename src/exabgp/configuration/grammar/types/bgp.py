@@ -85,6 +85,7 @@ COMMUNITY_HALF_MAX = 0xFFFF  # RFC 1997: an AS number and a value of two octets 
 LARGE_COMMUNITY_FIELD_MAX = 0xFFFFFFFF  # RFC 8092: three four-octet fields
 IPV6_MASK = 128
 HEX_DATA = shape.string(pattern=r'0x([0-9a-fA-F]{2})*')
+EXTENDED_COMMUNITY_SIZE = 8  # RFC 4360 2
 # an extended community as exabgp prints it: <kind>:<value>..., or eight octets in hexadecimal
 EXTENDED_COMMUNITY = shape.string(pattern=r'0x[0-9a-fA-F]{16}|[a-z0-9-]+(:[^:\s]+)+')
 IPV4_OCTETS = 4
@@ -860,6 +861,8 @@ def extended_community(word: str) -> ExtendedCommunity:
             if len(word) % 2 or not is_hexadecimal(word):
                 raise ValueError(f'invalid extended community {word}')
             raw = bytes.fromhex(word[2:])
+            if len(raw) < EXTENDED_COMMUNITY_SIZE:
+                raise ValueError(f'invalid extended community {word}, it is {EXTENDED_COMMUNITY_SIZE} octets')
             return _decoded_extended_community(raw)
         if word == 'redirect-to-nexthop':
             return _decoded_extended_community(_HEADER[word] + pack('!HL', 0, 0))
