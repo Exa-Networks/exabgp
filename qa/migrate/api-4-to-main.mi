@@ -23,7 +23,7 @@ expect:peer * withdraw route 10.0.0.0/24
 expect:peer 10.0.0.1 announce route 192.168.0.0/16 next-hop 10.0.0.2
 expect:rib show out
 expect:peer show summary
-expect:peer * teardown
+expect:teardown
 reject:^shutdown$
 reject:^reload$
 reject:^announce route
@@ -31,4 +31,5 @@ reject:^withdraw route
 reject:^neighbor
 reject:^show adj-rib
 reject:^show neighbor
-reject:^teardown$
+# it names no neighbor and closed none: `peer *` would close every session
+reject:^peer .* teardown
