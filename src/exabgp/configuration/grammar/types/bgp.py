@@ -195,6 +195,7 @@ GENERATED_ATTRIBUTES: dict[int, str] = {
     Attribute.CODE.AS4_AGGREGATOR: 'AS4_AGGREGATOR, made from aggregator for a peer without four-octet AS',
 }
 ATTRIBUTE_CODE_MAX = 0xFF  # RFC 4271 4.3: the attribute type code is one octet
+ATTRIBUTE_FLAG_MAX = 0xFF  # and so are its flags
 # codes no octet holds, which exabgp keeps for itself: an attribute given one is never packed, and
 # its route has always been sent without it, so they stay accepted
 INTERNAL_ATTRIBUTES = frozenset(
@@ -227,7 +228,10 @@ class HexAttribute(Type[GenericAttribute]):
             )
         if code > ATTRIBUTE_CODE_MAX and code not in INTERNAL_ATTRIBUTES:
             raise ConfigError(where, f"'0x{code:x}' is not a valid attribute code, it is one octet, 0x00 to 0xff")
+        where = words.where()
         flag = self._hex(words, 'attribute flag')
+        if flag > ATTRIBUTE_FLAG_MAX:
+            raise ConfigError(where, f"'0x{flag:x}' is not a valid attribute flag, it is one octet, 0x00 to 0xff")
         where = words.where()
         data = words.word().lower()
         if not data.startswith('0x'):
