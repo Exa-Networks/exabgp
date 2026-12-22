@@ -329,5 +329,6 @@ modules = [
 # Left interpreted, relative to the same directory. util/mypyc.py exists to replace
 # mypy_extensions' trait and mypyc_attr at run time when it is not installed: compiled, the
 # fallback branch is unreachable to mypy and would be compiled as a crash, and the module
-# runs once at import.
-exclude = ['exabgp/util/mypyc.py']
+# runs once at import. __main__.py is what `python -m exabgp` runs, and python only runs a
+# module it has the code of.
+exclude = ['exabgp/util/mypyc.py', 'exabgp/__main__.py']
