@@ -139,6 +139,7 @@ def tree(branch: Branch, scratch: Path) -> Path:
         shutil.copytree(ROOT / name, built / name, ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copy(ROOT / 'pyproject.toml', built / 'pyproject.toml')
     (built / 'src' / 'exabgp' / 'application' / 'bgp.py').symlink_to('main.py')
+    helper_clock(built)
     return built
 
 
@@ -157,6 +158,60 @@ ASYNCORE_CLOSE = """
             self.announce('successful')
             sys.exit(0)
 """
+
+
+# A helper writes a command, sleeps, and writes the next: it counts on the daemon having read the
+# first by then. The daemon applies in one pass all it finds waiting, so an announce and its
+# withdraw 0.1s later are both read, and nothing is sent, when a busy machine leaves the daemon
+# without a CPU that long. A sleep after a command starts here once the daemon has answered it. A
+# helper the daemon does not answer waits once for nothing, then sleeps as it was written to.
+HELPER_CLOCK = """
+import sys
+
+if any('/etc/exabgp/run/' in argument for argument in sys.orig_argv):
+    import array
+    import fcntl
+    import termios
+    import time
+
+    ANSWER_SECONDS = 5.0
+    POLL_SECONDS = 0.002
+    plain_sleep, plain_write = time.sleep, sys.stdout.write
+    # what waited to be read when the first command since the last sleep was written, if one was
+    before = None
+    answered = True
+
+    def unread():
+        size = array.array('i', [0])
+        fcntl.ioctl(0, termios.FIONREAD, size)
+        return size[0]
+
+    def write(text):
+        global before
+        if before is None:
+            before = unread()
+        return plain_write(text)
+
+    def sleep(seconds):
+        global before, answered
+        if before is not None and answered:
+            deadline = time.monotonic() + ANSWER_SECONDS
+            while unread() == before and time.monotonic() < deadline:
+                plain_sleep(POLL_SECONDS)
+            answered = unread() != before
+        before = None
+        plain_sleep(seconds)
+
+    time.sleep, sys.stdout.write = sleep, write
+"""
+
+
+def helper_clock(built: Path) -> Path:
+    """The directory whose sitecustomize.py has the helpers sleep from the daemon's answer."""
+    directory = built / 'clock'
+    directory.mkdir()
+    (directory / 'sitecustomize.py').write_text(HELPER_CLOCK)
+    return directory
 
 
 def peer_program(built: Path) -> Path:
@@ -214,7 +269,7 @@ def run(built: Path, branch: Branch, peer: Path, name: str, port: int) -> tuple[
         'exabgp_tcp_connections': connections.group(1) if connections else '1',
         # what sbin/exabgp sets, for a branch which starts the application directly
         'EXABGP_ROOT': str(built),
-        'PYTHONPATH': str(built / 'src'),
+        'PYTHONPATH': os.pathsep.join((str(built / 'src'), str(built / 'clock'))),
     }
     client = subprocess.Popen(
         [sys.executable, str(built / branch.program), *configurations],
