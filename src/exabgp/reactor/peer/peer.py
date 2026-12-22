@@ -1465,11 +1465,18 @@ class Peer:
 
         Waiting between two batches kept a quiet peer to some 250 messages a second. There
         is nothing to hurry for while the peer has yet to read what it was last sent.
+
+        A route queued since the RIB was last looked at counts as ready. The reactor ends
+        the wait of a peer which is reading, and this one was not: the route waited all of
+        it, and one withdrawn meanwhile was never sent. While commands are applied the RIB
+        is left alone, and the reactor ends the wait once they are.
         """
         assert self.proto is not None
-        if not new_routes or self.proto.unsent():
+        if self.proto.unsent():
             return MESSAGE_READ_SECONDS
-        return 0.0
+        if new_routes or (self.neighbor.rib.outgoing.pending() and not self._holding_for_commands()):
+            return 0.0
+        return MESSAGE_READ_SECONDS
 
     async def _keep_to_rate_limit(self) -> None:
         """Wait for the next turn the `rate-limit` of the neighbor allows, or for a teardown."""

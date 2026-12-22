@@ -108,3 +108,27 @@ def test_a_second_has_as_many_turns_as_the_rate(monkeypatch: pytest.MonkeyPatch)
     assert rate.wait(0) == 0.0, 'no limit'
     now[0] += 0.25
     assert [rate.wait(2) for _ in range(3)] == [0.0, 0.0, 1.0]
+
+
+def test_a_route_queued_while_the_peer_was_not_reading_does_not_wait() -> None:
+    """The reactor ends the wait of a peer reading its socket, and nothing did for this one.
+
+    A helper of 5.0 which announces, and withdraws 0.1s later, had its announce never sent.
+    """
+
+    async def scenario() -> tuple[float, float, float]:
+        one, two = make_peer(1), make_peer(2)
+        async with Pair(one, two):
+            await eventually(lambda: not one.neighbor.rib.outgoing.pending(), SENT_SECONDS)
+            idle = one._read_wait(None)
+            announce(one, 1)
+            queued = one._read_wait(None)
+            one.reactor.asynchronous.applying_commands = True
+            held = one._read_wait(None)
+            one.reactor.asynchronous.applying_commands = False
+            return idle, queued, held
+
+    idle, queued, held = asyncio.run(scenario())
+    assert idle > 0, 'nothing to send'
+    assert queued == 0
+    assert held == idle, 'the commands applied together are sent together'

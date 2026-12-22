@@ -4,6 +4,8 @@ Version explained:
  - bug   : increase on bug or incremental changes
 
 Version 6.0.0:
+ * Fix: a route announced by a helper is sent at once. One in some hundreds waited 0.1s, and
+   was never sent when it was withdrawn in that time.
  * Feature: `exabgp server --api-version <4|5|6|auto>` sets exabgp.api.version from the command
    line. 4, or 5 which is the same, has every helper use the commands and output of ExaBGP 5.x,
    for one which only reads and so never says which it is written for.
