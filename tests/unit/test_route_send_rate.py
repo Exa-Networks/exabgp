@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import selectors
 import time
 from typing import Any
 
@@ -21,9 +22,11 @@ from exabgp.rib import RIB
 from tests import negotiation
 from tests.session_pair import Pair, announce, drain, eventually, make_peer
 
-# at 250 a second these took eight seconds
+# at 250 a second these took eight seconds, all of it spent waiting
 ROUTES = 2000
-SENT_SECONDS = 4.0
+WAITED_SECONDS = 1.0
+# when to give up on a session which does not do what is waited for: not a measure of its speed
+SENT_SECONDS = 60.0
 
 UPDATE = Message.CODE.UPDATE.value
 
@@ -33,18 +36,42 @@ def own_ribs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(RIB, '_cache', {})
 
 
-def test_a_table_is_sent_as_fast_as_the_peer_reads() -> None:
-    async def scenario() -> None:
+class IdleSelector(selectors.DefaultSelector):
+    """Adds up how long the event loop asked to wait with nothing to do.
+
+    What it asked for, not what went by: a machine too busy to run the test takes longer
+    over it, and waits no more.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited = 0.0
+
+    def select(self, timeout: float | None = None) -> list[tuple[selectors.SelectorKey, int]]:
+        ready = super().select(timeout)
+        if not ready and timeout is not None and timeout > 0:
+            self.waited += timeout
+        return ready
+
+
+def test_a_table_is_sent_without_waiting_for_a_quiet_peer() -> None:
+    selector = IdleSelector()
+
+    async def scenario() -> float:
         one, two = make_peer(1), make_peer(2)
         async with Pair(one, two) as pair:
             theirs = await pair.hang()
+            before = selector.waited
             announce(one, ROUTES)
             reading = asyncio.create_task(drain(theirs, SENT_SECONDS))
             await eventually(lambda: one.stats['send-update'] >= ROUTES, SENT_SECONDS)
+            waited = selector.waited - before
             reading.cancel()
             await asyncio.gather(reading, return_exceptions=True)
+            return waited
 
-    asyncio.run(scenario())
+    with asyncio.Runner(loop_factory=lambda: asyncio.SelectorEventLoop(selector)) as runner:
+        assert runner.run(scenario()) < WAITED_SECONDS
 
 
 def test_the_peer_is_still_read_between_two_batches() -> None:

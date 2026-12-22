@@ -29,8 +29,9 @@ NEXT_HOP = '192.0.2.250'
 # small enough for a few hundred routes to fill, the default being many times that on Linux
 SOCKET_BUFFER_BYTES = 8192
 
-# how long the two sides may take to reach Established, which takes a few milliseconds
-ESTABLISH_SECONDS = 5.0
+# when to give up on the two sides reaching Established, which takes a few milliseconds on a
+# machine with nothing else to do
+ESTABLISH_SECONDS = 30.0
 
 
 def make_peer(number: int, hold: int = 180, configure: Callable[[Neighbor], None] | None = None) -> Any:
