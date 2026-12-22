@@ -21,6 +21,11 @@ NO_NEXTHOP = [
     ('ipv4 mup', 'announce { ipv4 { mup mup-isd 10.0.1.0/24 rd 100:100; } }'),
     ('ipv4 rtc', 'static { rtc default; }'),
 ]
+# a route held back has a next-hop too: it is sent once its watchdog is announced
+HELD_BACK = [
+    ('ipv4 unicast', 'static { route 10.0.0.0/24 withdraw; }'),
+    ('ipv4 unicast', 'static { route 10.0.0.0/24 { watchdog dog; withdraw; } }'),
+]
 NO_LABEL = [
     ('ipv4 mpls-vpn', 'static { route 10.0.0.0/24 { rd 1:1; next-hop 192.0.2.9; } }'),
     ('ipv4 nlri-mpls', 'announce { ipv4 { nlri-mpls 10.0.0.0/24 next-hop 192.0.2.9; } }'),
@@ -42,7 +47,7 @@ def loaded(family: str, body: str) -> Configuration:
     return configuration
 
 
-@pytest.mark.parametrize(('family', 'body'), NO_NEXTHOP)
+@pytest.mark.parametrize(('family', 'body'), NO_NEXTHOP + HELD_BACK)
 def test_a_route_with_no_next_hop_is_refused(family: str, body: str) -> None:
     configuration = loaded(family, body)
     assert not configuration.neighbors
@@ -68,3 +73,9 @@ def test_the_api_refuses_what_the_encoder_can_not_send() -> None:
     (route,) = configuration.parse_route_text('route 10.0.0.0/24 rd 1:1 label 5')
     assert 'requires nexthop' in str(validate_announce_nlri(route.nlri, route.nexthop))
     assert validate_announce_nlri(route.nlri, IP.from_string('192.0.2.9')) is None
+
+
+def test_a_next_hop_given_as_octets_only_is_named() -> None:
+    """The reason is that of the attribute, not that there is no next-hop."""
+    octets = 'attribute [ 0x03 0x40 0x01020304 ]'
+    assert 'attribute 0x03 only' in str(loaded('ipv4 unicast', f'static {{ route 10.0.0.0/24 {octets}; }}').error)

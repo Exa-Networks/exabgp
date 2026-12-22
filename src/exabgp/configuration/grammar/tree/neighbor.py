@@ -343,9 +343,9 @@ def _check_routes(neighbor: Neighbor, settings: NeighborSettings) -> None:
                 f'Trying to announce a route of type {family[0]},{family[1]} when we are not announcing the family to our peer'
             )
         refused = (
-            validate_announce_nlri(route.nlri, resolved.nexthop)
-            or neighbor.next_hop_refused(resolved.nexthop)
+            neighbor.next_hop_refused(resolved.nexthop)
             or neighbor.next_hop_is_the_peer(route)
+            or validate_announce_nlri(route.nlri, resolved.nexthop)
             or _extended_next_hop(neighbor, settings, family, resolved)
         )
         if refused:
