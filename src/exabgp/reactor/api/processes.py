@@ -313,10 +313,25 @@ class Processes:
         configured = self._configuration.get(process, {}).get('on-exit')
         if configured is not None:
             return configured, 'on-exit'
-        version = self.api_version(process)
+        version = self.api_version(process) or self._queued_api_version(process)
         if version == API_V4:
             return 'keep', 'API 4'
         return 'withdraw', 'API 6' if version == API_V6 else 'API undecided'
+
+    def _queued_api_version(self, process: str) -> int:
+        """The API version the commands a helper left in the queue are written for.
+
+        One which announces and exits at once is gone before the reactor has read its first
+        command, and whether its routes stayed was a matter of which came first.
+        """
+        version = API_AUTO
+        for name, command in reversed(self._command_queue):
+            if name != process:
+                continue
+            if command == self.EXITED:  # the rest are of the helper it replaced
+                break
+            version = command_api_version(command) or version
+        return version
 
     def _queue_exit(self, process: str) -> None:
         """Tell the reactor a helper has exited, unless its routes are to be kept.

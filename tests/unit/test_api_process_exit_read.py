@@ -76,6 +76,7 @@ def commands(processes: Processes) -> int:
 
 
 def test_every_command_of_a_helper_which_exited_is_queued(pipe: tuple[int, int], processes: Processes) -> None:
+    processes._configuration[HELPER] = dict(processes._configuration.get(HELPER, {})) | {'on-exit': 'withdraw'}
     os.write(pipe[1], LINE * MANY)
     os.close(pipe[1])
 

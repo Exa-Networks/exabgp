@@ -27,6 +27,7 @@ from exabgp.environment import Environment
 from exabgp.protocol.family import AFI, SAFI
 from exabgp.protocol.ip import IP
 from exabgp.reactor.api.dispatch.version import API_AUTO, API_V4, API_V6
+from exabgp.reactor.api.processes import Processes
 from exabgp.reactor.loop import Reactor
 from exabgp.rib.outgoing import OutgoingRIB
 from exabgp.rib.route import Route
@@ -258,6 +259,30 @@ def test_without_on_exit_the_api_version_decides(processes, version: int, withdr
     assert (processes.EXITED in [command for _, command in processes._command_queue]) is withdrawn
 
 
+@pytest.mark.parametrize(
+    ('left', 'withdrawn'),
+    [
+        (['group start', 'announce route 192.0.2.0/24 next-hop self'], False),
+        (['announce route 192.0.2.0/24 next-hop self', 'peer * announce route 192.0.2.1/32 next-hop self'], False),
+        (['peer * announce route 192.0.2.0/24 next-hop self'], True),
+        (['no such command'], True),
+        # that of the helper before it, which had exited too
+        (['announce route 192.0.2.0/24 next-hop self', Processes.EXITED], True),
+    ],
+)
+def test_the_commands_not_read_yet_say_the_api_version(processes, left: list[str], withdrawn: bool) -> None:
+    """A helper which announced and exited at once had its routes withdrawn, or not: a race."""
+    _start(processes, 'helper', on_exit=None)
+    processes._api_version['helper'] = API_AUTO
+    processes._command_queue.append(('other', 'peer * announce route 192.0.2.9/32 next-hop self'))
+    processes._command_queue.extend(('helper', command) for command in left)
+    before = len(processes._command_queue)
+
+    processes._handle_problem('helper')
+
+    assert (len(processes._command_queue) == before + 1) is withdrawn
+
+
 @pytest.mark.parametrize('version', [API_V4, API_V6])
 def test_on_exit_wins_over_the_api_version(processes, version: int) -> None:
     _start(processes, 'keeper', on_exit='keep')
@@ -295,7 +320,7 @@ def test_the_cli_helper_never_owns_routes(processes) -> None:
         ('keep', API_V6, False),
         (None, API_V4, False),
         (None, API_V6, True),
-        (None, API_AUTO, True),
+        (None, API_AUTO, False),  # the command it left is of API 4
     ],
 )
 def test_reload_removing_a_helper_applies_its_exit_policy(processes, restart, on_exit, version, withdraw) -> None:
