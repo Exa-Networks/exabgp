@@ -16,4 +16,6 @@ def test_the_constructor_sets_every_field() -> None:
     session = Session()
     for field in dataclasses.fields(Session):
         getattr(session, field.name)
+    if hasattr(session, '__dict__'):  # interpreted, where a default of the class would hide it
+        assert vars(session).keys() == {field.name for field in dataclasses.fields(Session)}
     assert session.local_discovered is False
