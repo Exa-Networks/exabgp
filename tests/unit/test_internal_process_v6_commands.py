@@ -79,21 +79,15 @@ class TestHealthcheckV6Commands:
         """healthcheck must use 'peer *' (v6), not 'neighbor *' (v4)."""
         from exabgp.application import healthcheck
 
-        text = source(healthcheck, 'loop')
-        # Must use v6 peer prefix (constructed dynamically via prefix variable)
-        assert "prefix = 'peer *'" in text, "healthcheck must default to 'peer *' prefix"
-        assert "f'peer {" in text, "healthcheck must format neighbor filter as 'peer {ip}'"
-        # Must not use v4 neighbor prefix
-        assert "'neighbor *'" not in text, "healthcheck must not use v4 'neighbor *'"
-        assert "f'neighbor {" not in text, "healthcheck must not format as 'neighbor {ip}'"
+        assert healthcheck.selector([], legacy=False) == 'peer *'
+        assert healthcheck.selector([], legacy=True) == 'neighbor *', 'for a daemon held to API 4'
 
     def test_healthcheck_neighbor_filter_uses_peer(self) -> None:
         """healthcheck --neighbor filter must use 'peer {ip}', not 'neighbor {ip}'."""
         from exabgp.application import healthcheck
 
-        text = source(healthcheck, 'loop')
-        assert "f'peer {" in text, "neighbor filter must format as 'peer {ip}'"
-        assert "f'neighbor {" not in text, "neighbor filter must not format as 'neighbor {ip}'"
+        assert healthcheck.selector(['10.0.0.1'], legacy=False) == 'peer 10.0.0.1'
+        assert healthcheck.selector(['10.0.0.1', '10.0.0.2'], legacy=False) == 'peer [ 10.0.0.1, 10.0.0.2 ]'
 
     def test_peer_exists_in_v6_tree(self) -> None:
         """'peer' must be a top-level entry in the v6 dispatch tree."""
