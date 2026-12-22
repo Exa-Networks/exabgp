@@ -52,8 +52,19 @@ def free_ports(count: int) -> list[int]:
     return ports
 
 
-# The global listener's port (the -l addresses) and two neighbour `listen` ports
-GLOBAL_PORT, PORT_A, PORT_B = free_ports(3)
+# The global listener's port (the -l addresses) and two neighbour `listen` ports, picked by
+# fresh_ports() for each test: picked here, minutes before, another test may have used them since
+GLOBAL_PORT = PORT_A = PORT_B = 0
+
+
+def use_and_close(port: int) -> None:
+    """Leave the port as a server which closed a connection does, held by it in TIME_WAIT."""
+    server = socket.create_server(('127.0.0.1', port))
+    with server, socket.create_connection(('127.0.0.1', port)) as client:
+        accepted, _ = server.accept()
+        accepted.close()
+        assert client.recv(1) == b''
+
 
 # every reactor a test built, so its listening sockets are closed whatever the test did
 BUILT: list[Reactor] = []
@@ -71,6 +82,12 @@ def mock_logger() -> Any:
     yield
     option.logger = logger
     option.formater = formater
+
+
+@pytest.fixture(autouse=True)
+def fresh_ports() -> None:
+    global GLOBAL_PORT, PORT_A, PORT_B
+    GLOBAL_PORT, PORT_A, PORT_B = free_ports(3)
 
 
 @pytest.fixture(autouse=True)
@@ -296,8 +313,10 @@ def test_a_neighbour_passes_its_authentication_to_its_socket() -> None:
 
     Run as on Linux, where the key and a minimum TTL can both be installed, with the socket
     options recorded rather than set: what is asserted is what the kernel is asked for on
-    the neighbour's socket, the key and no minimum TTL.
+    the neighbour's socket, the key and no minimum TTL. SO_REUSEADDR is set all the same:
+    without it a port which a connection used in the last minute does not bind.
     """
+    use_and_close(PORT_A)
     configured = neighbor('127.0.0.2', PORT_A)
     configured.session.md5_password = 'a-secret'
     configured.session.incoming_ttl = 254
@@ -307,7 +326,10 @@ def test_a_neighbour_passes_its_authentication_to_its_socket() -> None:
     # only the neighbour's socket is made here: the global listener is bound by reload()
     def setsockopt(sock: socket.socket, level: int, option: int, value: int | bytes) -> None:
         options.append((level, option, value))
+        if (level, option) == (socket.SOL_SOCKET, socket.SO_REUSEADDR):
+            set_for_real(sock, level, option, value)
 
+    set_for_real = socket.socket.setsockopt
     with patch('platform.system', return_value='Linux'), patch.object(socket.socket, 'setsockopt', setsockopt):
         assert reactor._listen_for_neighbors()
 
