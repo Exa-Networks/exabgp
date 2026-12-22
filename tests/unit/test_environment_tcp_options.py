@@ -87,7 +87,7 @@ def test_the_once_option_is_one_attempt(fresh: Path) -> None:
 
     env = loaded()
     assert env.tcp.attempts == 0
-    command_line_options(env, argparse.Namespace(profile='', once=True, memory=False, passive=False))
+    command_line_options(env, argparse.Namespace(profile='', once=True, memory=False, passive=False, api_version=None))
     assert env.tcp.attempts == 1
 
 

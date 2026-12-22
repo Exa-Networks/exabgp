@@ -16,7 +16,7 @@ from exabgp.configuration.configuration import Configuration
 from exabgp.debug.intercept import trace_interceptor
 
 # this is imported from configuration.setup to make sure it was initialised
-from exabgp.environment import ROOT, getconf, getenv
+from exabgp.environment import ROOT, getconf, getenv, parsing
 from exabgp.environment.config import Environment
 from exabgp.logger import lazyexc, lazymsg, log
 
@@ -57,6 +57,14 @@ def _delayed_signal(delay: int | None, signalnum: signal.Signals) -> None:
                 sys.exit(code)
 
 
+def _api_version(_: str) -> int:
+    """api_version() for argparse, which only prints the reason of its own exception."""
+    try:
+        return parsing.api_version(_)
+    except TypeError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def setargs(sub: argparse.ArgumentParser) -> None:
     # fmt:off
     sub.add_argument('-v', '--verbose', help='toogle all logging', action='store_true')
@@ -67,6 +75,7 @@ def setargs(sub: argparse.ArgumentParser) -> None:
     sub.add_argument('-P', '--passive', help='only accept incoming connections', action='store_true')
     sub.add_argument('-m', '--memory', help='display memory usage information on exit', action='store_true')
     sub.add_argument('--profile', help='enable profiling and set where the information should be saved', type=str, default='')
+    sub.add_argument('--api-version', metavar='VERSION', help='API of every helper: 4 or 5 for the commands and output of ExaBGP 5.x, 6, or auto (shortcut for exabgp.api.version)', type=_api_version)
     sub.add_argument('configuration', help='configuration file(s), use - for stdin', nargs='+', type=str)
     # fmt:on
 
@@ -88,6 +97,9 @@ def command_line_options(env: Environment, cmdarg: argparse.Namespace) -> None:
 
     if cmdarg.passive:
         env.bgp.passive = True
+
+    if cmdarg.api_version is not None:
+        env.api.version = cmdarg.api_version
 
 
 def cmdline(cmdarg: argparse.Namespace) -> None:
