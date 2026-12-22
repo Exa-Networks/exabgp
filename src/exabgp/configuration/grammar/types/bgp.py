@@ -76,6 +76,7 @@ from exabgp.configuration.grammar.types.word import (
 )
 from exabgp.configuration.grammar.words import Words
 from exabgp.protocol.ip import IP, IPRange, IPSelf, IPv4, IPv6
+from exabgp.util.ip import isipv6
 
 AIGP_MAX = 0xFFFFFFFFFFFFFFFE  # RFC 7311 3.2: the 64 bit maximum is malformed on receipt, so never sent
 MAX_SEGMENT_ASNS = 255  # RFC 4271 4.3: a path segment counts its AS numbers in one octet
@@ -925,6 +926,9 @@ class ExtendedCommunitiesType(Type[ExtendedCommunities]):
             address = words.word()
             if not address or address == ']':
                 raise ValueError(f'invalid extended community: {word} needs an IP address')
+            # RFC 5701: one with an IPv6 address is of twenty octets, in an attribute of its own
+            if isipv6(address):
+                raise ValueError(f'invalid extended community: {word} takes an IPv4 address here, not {address}')
             return extended_community(f'{word} {address}')
         return extended_community(word)
 

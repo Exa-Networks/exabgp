@@ -6,6 +6,8 @@ ever; an extended community of another size than eight octets shifted the ones a
 
 from __future__ import annotations
 
+import pytest
+
 from exabgp.configuration.configuration import Configuration
 
 ROUTE = 'route 10.0.0.0/24 next-hop 192.0.2.2'
@@ -24,3 +26,11 @@ def refusal(route: str) -> str:
 def test_an_attribute_flag_is_one_octet() -> None:
     assert "'0x1c0' is not a valid attribute flag" in refusal(f'{ROUTE} attribute [ 0x99 0x1c0 0x00 ]')
     assert refusal(f'{ROUTE} attribute [ 0x99 0xc0 0x00 ]') == ''
+
+
+@pytest.mark.parametrize('name', ['copy-to-nexthop-ietf', 'redirect-to-nexthop-ietf'])
+def test_an_ipv6_address_is_no_extended_community(name: str) -> None:
+    beside = '0x00020001000000010000'  # with it, the size of the whole is a multiple of eight again
+    assert 'takes an IPv4 address' in refusal(f'{ROUTE} extended-community [ {name} 2001:db8::1 {beside} {beside} ]')
+    assert 'takes an IPv4 address' in refusal(f'{ROUTE} extended-community {name} 2001:db8::1')
+    assert refusal(f'{ROUTE} extended-community [ {name} 192.0.2.9 ]') == ''
