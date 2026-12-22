@@ -49,7 +49,7 @@ class Session:
     # With defaults (non-None where possible)
     local_address: IP = field(default_factory=lambda: IP.NoNextHop)  # NoNextHop = auto-discovery
     # local_address was auto, and is the one the connection gave: not configured, so not in __init__
-    local_discovered: bool = field(default=False, init=False)
+    local_discovered: bool = field(default_factory=bool, init=False)  # by a factory: mypyc sets no other
     local_link_local: IP | None = None  # Link-local address for IPv6 (fe80::/10)
     local_as: ASN = field(default_factory=lambda: ASN(0))  # 0 = auto (mirror peer)
     peer_as: ASN = field(default_factory=lambda: ASN(0))  # 0 = auto
