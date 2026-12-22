@@ -670,14 +670,19 @@ class Processes:
     def _child_environment(self, process: str, configuration: dict[str, Any]) -> dict[str, str]:
         """Build the environment one helper is handed, starting from our own.
 
-        Separate because of the one thing it removes: the CLI pipe is an authenticated
+        Separate because of what it changes: the CLI pipe is an authenticated
         path into the daemon, and only the helper ExaBGP spawns for its own CLI may see
-        where it is. An operator's helper inherits everything else.
+        where it is. An operator's helper is told the API version it is held to, and
+        inherits everything else.
         """
         # Prepare environment variables for child process
         child_env = os.environ.copy()
         if not process.startswith(API_PREFIX):
             child_env.pop('exabgp_cli_pipe', None)
+            # as it is now, whether the environment, the env file, --api-version or a command
+            # set it: healthcheck writes the commands of the version it is held to
+            child_env.pop('exabgp.api.version', None)
+            child_env['exabgp_api_version'] = str(getenv().api.version)
         if 'env' in configuration:
             child_env.update(configuration['env'])
         return child_env

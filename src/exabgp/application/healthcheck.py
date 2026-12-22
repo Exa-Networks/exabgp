@@ -473,12 +473,16 @@ def check(cmd: str | None, timeout: int) -> bool:
         return False
 
 
-def selector(neighbors: list[IPv4Address | IPv6Address]) -> str:
-    """The peers a command is for, as the API reads them: several go in one bracketed list."""
-    assert neighbors, 'a selector names at least one neighbor'
-    if len(neighbors) == 1:
-        return str(neighbors[0])
-    return f'[ {", ".join(map(str, neighbors))} ]'
+def selector(neighbors: list[IPv4Address | IPv6Address | str], legacy: bool) -> str:
+    """The peers a command is for, as API 6 reads them, or API 4 for a daemon held to it."""
+    named = [str(neighbor) for neighbor in neighbors]
+    if not named or '*' in named:
+        named = ['*']
+    if legacy:
+        return ', '.join(f'neighbor {neighbor}' for neighbor in named)
+    if len(named) == 1:
+        return f'peer {named[0]}'
+    return f'peer [ {", ".join(named)} ]'
 
 
 def loop(options: argparse.Namespace) -> None:
@@ -506,10 +510,7 @@ def loop(options: argparse.Namespace) -> None:
         as_path = vars(options).get(f'{target.value.lower()}_as_path', None)
         if as_path is None:
             as_path = options.as_path
-        if options.neighbors and not any(n == '*' for n in options.neighbors):
-            prefix = f'peer {selector(options.neighbors)}'
-        else:
-            prefix = 'peer *'
+        prefix = selector(options.neighbors or [], os.environ.get('exabgp_api_version', '') in ('4', '5'))
         for ip in options.ips:
             if options.withdraw_on_down or target is States.EXIT:
                 action = 'announce' if target is States.UP else 'withdraw'

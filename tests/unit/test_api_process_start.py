@@ -189,6 +189,20 @@ class TestStartEnvironment:
 
         assert popen.call_args.kwargs['env']['MY_SETTING'] == 'on'
 
+    @pytest.mark.parametrize('held', [0, 4, 6])
+    def test_a_helper_is_told_the_api_version_it_is_held_to(self, environment: Any, spawn: Any, held: int) -> None:
+        """Whatever set it: only a variable of our own environment reached the helper before."""
+        popen, _, _ = spawn
+        processes = configured(environment)
+        environment.api.version = held
+
+        with patch.dict(os.environ, {'exabgp.api.version': '6'}):
+            processes._start('helper')
+
+        given = popen.call_args.kwargs['env']
+        assert given['exabgp_api_version'] == str(held)
+        assert 'exabgp.api.version' not in given
+
     def test_the_terminal_is_declared_dumb(self, environment: Any, spawn: Any) -> None:
         """A capable TERM makes the shell emit escape codes into the start of the pipe."""
         _popen, _, _ = spawn
