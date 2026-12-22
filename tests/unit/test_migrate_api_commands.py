@@ -6,8 +6,6 @@ neighbors was cut after the first: the daemon refused them all.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 import pytest
 
 from exabgp.application.migrate import migrate_api_command
@@ -16,6 +14,7 @@ from exabgp.reactor.api.command.rib import _named_address, clear_adj_rib, flush_
 from exabgp.reactor.api.dispatch.v4 import V4_SIMPLE_TRANSLATIONS
 from exabgp.reactor.api.dispatch.version import API_V4, API_V6, dispatch_for
 from exabgp.reactor.api.tokeniser import formated
+from tests.negotiation import established
 
 CONFIGURED = ''.join(
     f'neighbor {peer} {{ router-id 1.1.1.1; local-address 10.0.0.254; local-as 65000; peer-as {peer_as}; }}\n'
@@ -28,11 +27,8 @@ def understood(command: str, version: int) -> tuple[str, list[str]]:
     """What the daemon runs for a command of this API version, and for which peers."""
     configuration = Configuration([CONFIGURED], text=True)
     assert configuration.reload(), configuration.error
-    reactor = MagicMock()
-    reactor.configuration = configuration
-    reactor.peers.return_value = list(configuration.neighbors)
-    reactor.established_peers.return_value = set(configuration.neighbors)
-    handler, peers, rest = dispatch_for(version, formated(command), reactor, 'service')
+    reactor = established(configuration)
+    handler, peers, rest = dispatch_for(version, formated(command), reactor, '')  # '': any peer
     # API 6 has one handler for what it announces, where API 4 has one a kind
     name = handler.__name__.removeprefix('v6_').removesuffix('_route')
     named = sorted(peer.split()[1] for peer in peers)

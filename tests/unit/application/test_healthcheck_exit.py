@@ -20,7 +20,11 @@ import pytest
 # the addresses are recorded instead of set: the test needs no privilege, and the box is left alone
 CHECKER = """
 import sys
-import exabgp.application.healthcheck as healthcheck
+import exabgp.application.healthcheck
+from tests.negotiation import interpreted
+
+healthcheck = interpreted(exabgp.application.healthcheck)  # its functions are replaced below
+sys.modules[healthcheck.__name__] = healthcheck  # where it looks for its own docstring
 
 report = sys.argv.pop(1)
 

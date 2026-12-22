@@ -16,6 +16,7 @@ from exabgp.bgp.neighbor import Neighbor
 from exabgp.configuration.configuration import Configuration
 from exabgp.configuration.grammar import install as grammar_install
 from exabgp.rib import RIB
+from tests.negotiation import needs_replaceable_methods
 
 PROCESS = 'process p { run /bin/cat; } '
 RUNNING_API = 'api { processes [ p ]; } '
@@ -127,6 +128,7 @@ def test_a_reload_refused_while_read_changes_nothing(refused: str) -> None:
 
 def test_a_failure_making_a_neighbor_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The neighbours made before the one which fails must not have taken their tables."""
+    needs_replaceable_methods()
     configuration = _running(_neighbor(2, RUNNING_API, IPV4 + IPV6, ROUTE + ROUTE_V6))
     before = _state(configuration)
 

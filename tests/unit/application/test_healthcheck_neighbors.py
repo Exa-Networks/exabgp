@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from unittest.mock import MagicMock
 
 import pytest
 
 from exabgp.configuration.configuration import Configuration
 from exabgp.reactor.api.dispatch.version import API_AUTO, dispatch_for
 from exabgp.reactor.api.tokeniser import formated
+from tests.negotiation import established
 
 CONFIGURED = ''.join(
     f'neighbor {peer} {{ router-id 1.1.1.1; local-address 10.0.0.254; local-as 65000; peer-as 65001; }}\n'
@@ -36,10 +36,8 @@ def announced_to(line: str) -> list[str]:
     """The peers the daemon announces the route of this line to."""
     configuration = Configuration([CONFIGURED], text=True)
     assert configuration.reload(), configuration.error
-    reactor = MagicMock()
-    reactor.configuration = configuration
-    reactor.peers.return_value = list(configuration.neighbors)
-    _, peers, remaining = dispatch_for(API_AUTO, formated(line), reactor, 'healthcheck')
+    reactor = established(configuration)
+    _, peers, remaining = dispatch_for(API_AUTO, formated(line), reactor, '')  # '': any peer
     assert remaining.startswith('route 10.9.0.1/32 next-hop self'), remaining
     return sorted(peer.split()[1] for peer in peers)
 

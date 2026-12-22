@@ -154,6 +154,19 @@ def reactor() -> tuple[Any, Told]:
     return built, told
 
 
+def established(configuration: Any) -> Any:
+    """A real Reactor over a configuration which was read, each of its peers established."""
+    from exabgp.bgp.fsm import FSM
+    from exabgp.reactor.loop import Reactor
+    from exabgp.reactor.peer import Peer
+
+    built = Reactor(configuration)
+    for key, configured in configuration.neighbors.items():
+        built._peers[key] = Peer(configured, built)
+        built._peers[key].fsm.change(FSM.ESTABLISHED)
+    return built
+
+
 def peer(configured: Neighbor | None = None) -> tuple[Any, Told]:
     """A real Peer over the neighbor (an api table asking for nothing if it has none)."""
     from exabgp.reactor.peer import Peer
@@ -256,6 +269,20 @@ def interpreted(module: Any) -> Any:
     copy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(copy)
     return copy
+
+
+def needs_replaceable_methods() -> None:
+    """Skip a test which replaces a method of the reactor, or a function the package calls.
+
+    Compiled, the replacement is never called (see `interpreted`), and a copy of one module
+    does not help where the real objects of several work together.
+    """
+    import pytest
+
+    from exabgp.reactor import loop
+
+    if not str(loop.__file__).endswith('.py'):
+        pytest.skip('compiled, what the test replaces is called directly')
 
 
 def disconnect(proto: Any, theirs: Any) -> None:

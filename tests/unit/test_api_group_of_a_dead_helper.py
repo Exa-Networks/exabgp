@@ -20,6 +20,7 @@ from exabgp.reactor.api.command import group
 from exabgp.reactor.api.processes import Processes
 from exabgp.rib import RIB
 from tests.api_daemon import FIRST, HELPER, Daemon
+from tests.negotiation import needs_replaceable_methods
 
 
 class Exited:
@@ -57,6 +58,7 @@ def daemon(announce: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> Iterat
 
 def exits(daemon: Daemon, data: bytes, monkeypatch: pytest.MonkeyPatch, on_exit: str = 'keep') -> None:
     """The running helper writes `data` and exits, and is respawned: the same pipe is then its successor's."""
+    needs_replaceable_methods()
     processes = daemon.reactor.processes
     successor: Any = daemon.helper
     section = dict(processes._configuration[HELPER], run=['/usr/bin/true'], respawn=True)

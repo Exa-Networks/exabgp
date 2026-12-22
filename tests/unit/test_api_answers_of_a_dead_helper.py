@@ -19,6 +19,7 @@ from exabgp.reactor.api.processes import Processes
 from exabgp.reactor.loop import Reactor
 from exabgp.rib import RIB
 from tests.api_daemon import FIRST, HELPER, Daemon
+from tests.negotiation import needs_replaceable_methods
 
 ROUTE = 'peer * announce route 10.1.0.0/24 next-hop 1.2.3.4'
 OTHER = 'peer * announce route 10.2.0.0/24 next-hop 1.2.3.4'
@@ -46,6 +47,7 @@ class Exited:
 
 @pytest.fixture
 def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[Daemon]:
+    needs_replaceable_methods()
     monkeypatch.setattr(RIB, '_cache', {})
     # the passes are about the commands: no peer connects
     monkeypatch.setattr(Reactor, 'active_peers', lambda _: set())

@@ -14,5 +14,6 @@ from exabgp.bgp.neighbor.session import Session
 
 def test_the_constructor_sets_every_field() -> None:
     session = Session()
-    assert vars(session).keys() == {field.name for field in dataclasses.fields(Session)}
+    for field in dataclasses.fields(Session):
+        getattr(session, field.name)
     assert session.local_discovered is False

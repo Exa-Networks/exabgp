@@ -36,6 +36,7 @@ def isolated_ribs(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def bound(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Connections open nothing: the address each was to be bound to is recorded here."""
+    negotiation.needs_replaceable_methods()
     asked: list[str] = []
 
     async def establish(self: Outgoing) -> bool:

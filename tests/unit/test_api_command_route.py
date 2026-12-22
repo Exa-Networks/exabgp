@@ -18,6 +18,7 @@ from collections.abc import Iterator
 import pytest
 
 from tests.api_daemon import FIRST, HELPER, SECOND, Daemon, answer, failed
+from tests.negotiation import needs_replaceable_methods
 
 
 @pytest.fixture
@@ -210,6 +211,7 @@ async def test_the_reset_of_a_respawned_helper_leaves_its_predecessor_withdrawn(
 ) -> None:
     """`session reset` drops what its helper has scheduled. The withdrawal of the routes of the
     helper before it had the same name, and went with it: they stayed announced, owned by no one."""
+    needs_replaceable_methods()
 
     async def no_peer_to_run() -> bool:
         return False
