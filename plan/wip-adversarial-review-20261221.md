@@ -155,14 +155,19 @@ He was sent the list as 22 questions. Items 1 to 11 are done as proposed, 12 to 
 | N2, Y1, Y3, C5, P2, D2, O1, the smaller ones | left as they are | |
 
 F1 as measured against 5.0 (live sessions, 18s each): a route with no next-hop had 5.0 reconnect for ever as well
-when it was loaded, in a route block or labelled. 5.0 kept the session for three forms, now refused: `attributes ...
-nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a route block with an rd and no label.
+when it was loaded, in a route block or labelled. 5.0 kept the session for four forms, now refused: `attributes ...
+nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a route block with an rd and no label
+(sent without one), a route block with no next-hop held back by `watchdog` and `withdraw`. Thomas was told that 5.x
+refused all of F1, which is wrong for these: he is to be told.
+
+In the history: ad59ccc61 has its test in dd6a030c1, and the migration test and two healthcheck tests fail from
+ad59ccc61 and ccd4b87e3 until ce50c61c8 and 60c3f3820.
 
 
 - (1) JSON prints a BGP-LS VPN route under `bgp-ls bgp-ls`, as 5.x does. Should 6.0 say `bgp-ls bgp-ls-vpn`?
   The fix keeps the 5.x key until answered.
-- (T1) `bgpls/link/lanadjacencysid.py:160`: a LAN Adjacency SID is reported as `sr-adj-lan` with its flags
-  only. 5.x: `sr-adj-lan-sids` with neighbour, weight and SIDs. Regression. Also `"sid"` here, `"sids"` in 5.x.
+- (T1) ~~`bgpls/link/lanadjacencysid.py:160`: a LAN Adjacency SID is reported as `sr-adj-lan` with its flags
+  only. 5.x: `sr-adj-lan-sids` with neighbour, weight and SIDs. Regression. Also `"sid"` here, `"sids"` in 5.x.~~ Decided, see above.
 - (T2) `sr_policy/segment_list.py:1601`: a segment of unknown type vanishes, the path reads as complete. No 5.x decoder.
 - (T3) `sr_policy/tunnel.py:84`: a second SRv6 Binding SID writes a duplicate JSON member. No 5.x decoder.
 - (T4) six BGP-LS bandwidth TLVs print `Infinity`/`NaN`, which is not JSON. Same in 5.x.
@@ -178,13 +183,13 @@ nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a rou
 - (O1) `local-link-local` changed on reload is not re-sent. The option is new in 6.0. Reset the session, or re-send?
 - (A1) In a group, a shared attribute beats the route's own (shared `med 10`, route `med 20`: 10 is sent). A test
   pins it, the docstring says the opposite. No inline group in 5.0.
-- (C1) `exabgp cli`: `clear adj-rib out` clears the screen, never the RIB. `exabgpcli` in 5.x cleared the RIB.
+- (C1) ~~`exabgp cli`: `clear adj-rib out` clears the screen, never the RIB. `exabgpcli` in 5.x cleared the RIB.~~ Decided, see above.
 - (C2) `announce route ... watchdog s` is expanded to `summary`, `announce watchdog s` is not. 5.x expanded both.
 - (C3) shortcuts expand words inside quoted text (`disable "vitamin c shortage"`). Same table in 5.x.
 - (C4) TAB offers `announce route refresh`, which the daemon refuses. Two tests pin the offer.
 - (C5) `api-blocklist.run:115`: one failed download withdraws every route of the list. Keep the last good one? Same in 5.0.
-- (F1) a configured route with no next-hop, or a labelled route with no label, loads and then resets the session for
-  ever. 5.x refuses it at load. Regression, but 49 tests pin the acceptance and 5.x accepts some of those forms.
+- (F1) ~~a configured route with no next-hop, or a labelled route with no label, loads and then resets the session for
+  ever. 5.x refuses it at load. Regression, but 49 tests pin the acceptance and 5.x accepts some of those forms.~~ Decided, see above.
 - (F2) = N2, `flow-vpn` with no `rd`.
 - (F3) two neighbours differing only by `listen`, or two multi-session blocks sharing a family, are merged silently. Same in 5.0.
 - (F4) a reload announces again a route its watchdog had withdrawn. Same in 5.0.
@@ -195,8 +200,8 @@ nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a rou
 - (F9) `static { attributes ...; }` with no `nlri` sends an UPDATE with attributes only. 5.x makes no route.
 - (F10) VPLS `next-hop self` is documented and always refused. Same in 5.0.
 - (F11) one prefix in a template and in its neighbour: the template's route is sent. Same in 5.0.
-- (P1) an API 4 helper which announces and exits at once can have its routes withdrawn (a race). The CHANGELOG and 5.x
-  say they are kept, one case of `test_helper_route_ownership.py` pins the withdraw.
+- (P1) ~~an API 4 helper which announces and exits at once can have its routes withdrawn (a race). The CHANGELOG and 5.x
+  say they are kept, one case of `test_helper_route_ownership.py` pins the withdraw.~~ Decided, see above.
 - (P2) a helper which closes its stdout and keeps running makes ExaBGP use a whole core. Stop or respawn it as 5.x
   does on Linux (by reading), or keep it receiving?
 - (P3) an API 4 helper gets `error: reason` then `error` for a refused command, 5.0 sent `error` alone.
@@ -209,23 +214,23 @@ nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a rou
 - ~~(R3) a reload which removes `watchdog dog` from a route, or renames it, leaves the entry in the old watchdog: `withdraw watchdog dog` can still withdraw the route. From reading, 5.x does the same. No test.~~ Settled by 95478bafa: a reload obeys a changed watchdog.
 - (H1) `exabgp run` exits 0 when the daemon refused it as a second client: fail instead?
 - (H2) `flow.py` (Cumulus) ignores a flow with a named protocol, and programs only the first flow of an UPDATE. Both as in 5.0.
-- (H3) with `exabgp.api.version=4` every command of healthcheck is refused: write the v4 form then?
+- (H3) ~~with `exabgp.api.version=4` every command of healthcheck is refused: write the v4 form then?~~ Decided, see above.
 - (H4) `python -m exabgp` exits 0 on errors the `exabgp` script exits 1 for.
 - Unproven: `exabgp run --pipe` may never time out on Linux when the daemon dies mid-answer.
-- (L1) `neighbor { rate-limit N; }` no longer limits messages, 5.x throttled.
+- (L1) ~~`neighbor { rate-limit N; }` no longer limits messages, 5.x throttled.~~ Decided, see above.
 - (L2) a SIGTERM arriving before an earlier SIGUSR1 is taken is ignored. Same in 5.0, pinned by a test.
 - (L3) no `down` event to the API after the last attempt `tcp.attempts` allows. Same order in 5.0.
 - (L4) root's supplementary groups are kept after dropping privileges. Same in 5.0.
 - (L5) TCP-AO keys look unusable on Linux: needs a 6.7+ kernel to check.
-- (D1) API 4 `teardown <code>` with no neighbor closes every session, 5.0 closed none.
+- (D1) ~~API 4 `teardown <code>` with no neighbor closes every session, 5.0 closed none.~~ Decided, see above.
 - (D2) `rib clear`/`rib flush` ignore words they do not understand and act on more peers than named.
 - (D3) `peer <ip> announce watchdog` acts on every neighbor. Same in 5.x.
 - (D4) an operational message for a family the neighbor lacks is dropped and answered done. Same in 5.0.
 - (D5) `family-allowed ipv4-garbage` creates a peer with an undefined family.
-- (Y4) `attribute [ 0x99 0x1c0 0x00 ]`: a flag over 0xff answers done, then resets the session at each send. Refusing it also refuses the lines where such an attribute is a duplicate and dropped today. Recommend refusing.
-- (Y5) an IPv6 address in `extended-community` (`copy-to-nexthop-ietf 2001:db8::1`) is refused alone, but sent as corrupt communities beside other odd-sized values. Recommend refusing.
-- (Y6) hexadecimal extended communities shorter than 8 octets: two of 4 octets are sent as one community. Recommend refusing.
-- (D6) API 4 `clear adj-rib` with no neighbor and no direction cleared the adj-rib-out of every peer in 5.0, and answers `error` here. Recommend taking it as 5.0 did.
+- (Y4) ~~`attribute [ 0x99 0x1c0 0x00 ]`: a flag over 0xff answers done, then resets the session at each send. Refusing it also refuses the lines where such an attribute is a duplicate and dropped today. Recommend refusing.~~ Decided, see above.
+- (Y5) ~~an IPv6 address in `extended-community` (`copy-to-nexthop-ietf 2001:db8::1`) is refused alone, but sent as corrupt communities beside other odd-sized values. Recommend refusing.~~ Decided, see above.
+- (Y6) ~~hexadecimal extended communities shorter than 8 octets: two of 4 octets are sent as one community. Recommend refusing.~~ Decided, see above.
+- (D6) ~~API 4 `clear adj-rib` with no neighbor and no direction cleared the adj-rib-out of every peer in 5.0, and answers `error` here. Recommend taking it as 5.0 did.~~ Decided, see above.
 - (V1) told, not asked: with `local-address auto` and `md5-ip`, a reconnection is no longer bound to the md5-ip. The first connection never was, and 5.0 never binds there.
 - (V2) told, not asked: 77 service names of the port registry which were refused are now accepted in a flow route.
 - (V3) told, not asked: two IBGP routes which differ only by an explicit `as-path [ ]` leave in two UPDATEs, as in 5.0.
@@ -235,15 +240,15 @@ nlri` with no next-hop and `announce mpls-vpn` with no label (never sent), a rou
 - (V7) told, not asked: TAB in `exabgp cli` no longer changes a complete address, the value after a route keyword, or a word inside a list.
 - (V8) told, not asked: `routes remove index` (6.0 only) takes the index of any route `routes list` shows, not only those given by `routes add`.
 - (V9) told, not asked: a helper respawned is no longer given the answers to the commands its predecessor left, nor their `session ack` and `session sync`.
-- (K1) DONE ON THE BRANCH, to confirm: a KEEPALIVE which finds the connection lost no longer tells the helpers of a NOTIFICATION sent, says `closing connection` in the `down` event, and keeps the routes of a Graceful Restart peer. An UPDATE which found it already did. 5.x has the same defect, so this differs from it. Commit "fix: treat a connection lost while sending a KEEPALIVE as a lost connection". Recommend keeping.
-- (V11) DONE ON THE BRANCH, to confirm: routes leave without waiting for the peer between two batches of 25: some 14,500 messages a second to a quiet peer, for 250 before. `rate-limit` paces as before.
+- (K1) ~~DONE ON THE BRANCH, to confirm: a KEEPALIVE which finds the connection lost no longer tells the helpers of a NOTIFICATION sent, says `closing connection` in the `down` event, and keeps the routes of a Graceful Restart peer. An UPDATE which found it already did. 5.x has the same defect, so this differs from it. Commit "fix: treat a connection lost while sending a KEEPALIVE as a lost connection". Recommend keeping.~~ Decided, see above.
+- (V11) ~~DONE ON THE BRANCH, to confirm: routes leave without waiting for the peer between two batches of 25: some 14,500 messages a second to a quiet peer, for 250 before. `rate-limit` paces as before.~~ Decided, see above.
 - (V12) told, not asked: every way out of the daemon now sends the Cease, tells and stops the helpers and removes the pid file, as in 5.x.
 - (V13) told, not asked: healthcheck with several neighbors writes another command text, does not wait for acknowledgements when it exits, and with one neighbor is unchanged.
 - (V14) told, not asked: the CLI socket helper gives the daemon the commands of one client at a time, can send its own `session ping text`, reports on stderr, and ends when the daemon does. `exabgp cli` follows `exabgp_api_socketname` and `exabgp_api_socketpath`.
-- (K2) DONE ON THE BRANCH, to confirm: with `adj-rib-out false`, routes queued before a reload are sent after it. 5.0 drops them. Commit "fix: do not empty a session's RIB on a reload when its adj-rib was off already". Recommend keeping.
+- (K2) ~~DONE ON THE BRANCH, to confirm: with `adj-rib-out false`, routes queued before a reload are sent after it. 5.0 drops them. Commit "fix: do not empty a session's RIB on a reload when its adj-rib was off already". Recommend keeping.~~ Decided, see above.
 - (V15) told, not asked: a peer of a range which connects again is also sent the routes the API gave the range while it was away.
 - (V16) told, not asked: a flow route announced again in the UPDATE of its unicast route is no longer told to the API as withdrawn, nor a withdrawn one told twice. 5.0 has no flow validation.
-- (V17) DONE ON THE BRANCH, to confirm: the CLI helpers exit 1 when the daemon is gone, and the pipe helper when it can not open its pipe.
+- (V17) ~~DONE ON THE BRANCH, to confirm: the CLI helpers exit 1 when the daemon is gone, and the pipe helper when it can not open its pipe.~~ Decided, see above.
 - (V18) told, not asked: with `exabgp.bgp.passive`, up to 0.1s passes between a connection and our OPEN, as with `passive true`.
 - (V19) told, not asked: the exit codes of main are unchanged by V12. 5.x returned 0 for those exits.
 

@@ -17,9 +17,10 @@ Version 6.0.0:
    refused when the configuration is loaded and by the API. Its session was reset at every
    send, for ever. 5.x refused the one line forms too, but loaded a route block with no
    next-hop, and reset its session in the same way.
- * Incompatible: three of those kept their session in 5.x and are refused: "attributes ... nlri"
-   with no next-hop and "announce { ipv4 { mpls-vpn } }" with no label, neither ever sent, and a
-   route block with an rd and no label, which was sent without one.
+ * Incompatible: four of those kept their session in 5.x and are refused: "attributes ... nlri"
+   with no next-hop and "announce { ipv4 { mpls-vpn } }" with no label, neither ever sent, a route
+   block with an rd and no label, which was sent without one, and a route block with no next-hop
+   held back by "watchdog" and "withdraw".
  * Fix: `rate-limit` of a neighbor is the messages a second it is sent, and is read from, as in
    5.x. It limited nothing read, and sent ten a second whatever the number.
  * Fix: `clear adj-rib out` typed in `exabgp cli` is sent to the daemon. It cleared the screen,
