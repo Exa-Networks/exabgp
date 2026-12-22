@@ -153,10 +153,6 @@ def translate_v4_to_v6(command: str) -> str | None:
         remaining = ' '.join(parts[2:])
         return f'peer delete {remaining}'.strip()
 
-    # teardown X → peer * teardown X (affects all peers)
-    if first == 'teardown':
-        return f'peer * teardown {rest}'.strip()
-
     # announce <type> ... → peer * announce <type> ...
     if first == 'announce':
         return f'peer * announce {rest}'.strip()
@@ -216,6 +212,12 @@ def dispatch_v4(
     # to handle legacy comma-separated selector syntax
     if first == 'neighbor':
         return _dispatch_neighbor_v4(command, reactor, service)
+
+    # 5.0 answered it and closed nothing: a session is only closed by naming its neighbor
+    if first == 'teardown':
+        from exabgp.reactor.api.command import neighbor as neighbor_cmd
+
+        return neighbor_cmd.teardown, [], ' '.join(parts[1:])
 
     # Try to translate v4 → v6
     v6_command = translate_v4_to_v6(command)

@@ -34,7 +34,7 @@ V6_ROOTS = frozenset({'daemon', 'session', 'system', 'rib', 'peer'})
 def command_api_version(command: str) -> int:
     """The API version a command is written for, or API_AUTO when it does not tell.
 
-    A v4 command is one the v4 dispatcher knows: `neighbor ...`, or one with a v6
+    A v4 command is one the v4 dispatcher knows: `neighbor ...`, `teardown ...`, or one with a v6
     translation. A command neither dispatcher knows decides nothing, so a typing mistake
     in a helper's first command does not hold the helper to the wrong version.
     """
@@ -43,7 +43,7 @@ def command_api_version(command: str) -> int:
         return API_AUTO
     if words[0] in V6_ROOTS:
         return API_V6
-    if words[0] == 'neighbor' or translate_v4_to_v6(command) is not None:
+    if words[0] in ('neighbor', 'teardown') or translate_v4_to_v6(command) is not None:
         return API_V4
     return API_AUTO
 

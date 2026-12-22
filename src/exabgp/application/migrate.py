@@ -344,8 +344,6 @@ API_COMMAND_MIGRATIONS: dict[str, str] = {
     'show adj-rib out': 'rib show out',
     'show neighbor': 'peer show',
     'show neighbor summary': 'peer show summary',
-    # Teardown
-    'teardown': 'peer * teardown',
 }
 
 # JSON key renames across versions
